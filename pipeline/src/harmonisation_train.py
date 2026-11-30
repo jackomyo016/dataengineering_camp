@@ -19,6 +19,8 @@ BRANCHES = donnees["BRANCHE PRO"].unique().tolist()
 
 
 API_KEY = os.environ.get("ALBERT_KEY", "")
+#API_KEY = "sk-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoxMDQ5OCwidG9rZW5faWQiOjk2NjUwLCJleHBpcmVzIjoxODI2NTc4ODAwfQ.MbkHNeK9_rT9HkXXDw4mWw-o79ybf55sP6ieCiBvW8I"
+
 URL = "https://albert.api.etalab.gouv.fr/v1/chat/completions"
 MODELE = "openai/gpt-oss-120b"
 HEADERS = {"accept": "application/json", "Authorization": f"Bearer {API_KEY}"}
@@ -1075,10 +1077,27 @@ with verrou_corresp:
 
 # --- Branches existantes choisissables (NC exclu) ---
 branches_ok = sorted(b for b in BRANCHES if nettoyer(b) not in EXCLURE)
-codes_b = {f"B{i + 1}": b for i, b in enumerate(branches_ok)}
-liste_b = "\n".join(f"{c}|{nettoyer(b)}" for c, b in codes_b.items())
+def _nom_b(s):
+    """Clé de comparaison d'un nom de branche : sans accents ni ponctuation, PROFESSIONNELS = PROFESSIONNEL."""
+    return _cle_profil(nettoyer(s)).replace("PROFESSIONNELS", "PROFESSIONNEL")
 
-PROMPT_BRANCHE_UNIQUE = """Voici la liste des BRANCHES PROFESSIONNELLES existantes, au format 'code|branche' :
+# Le modèle répond par le NOM EXACT de la branche (plus de code Bn : les définitions ci-dessous ont leur propre numérotation
+# 1 à 15, et un code Bn pouvait être confondu avec elle -> mauvaise branche).
+noms_b = {_nom_b(b): b for b in branches_ok}
+liste_b = "\n".join(f"- {nettoyer(b)}" for b in branches_ok)
+print(f"{len(branches_ok)} branches proposées au modèle : {[nettoyer(b) for b in branches_ok]}")
+
+# Règle : un métier dont le profil n'est PAS « NON PRIS EN CHARGE » ne peut jamais être affecté à la branche NON PRIS EN CHARGE.
+# Il est alors obligatoirement affecté à une branche de santé (NON PRIS EN CHARGE et AUCUNE sont interdits au 2e passage).
+CLE_NPEC = _nom_b(PROFIL_NPEC)
+branches_sante_ok = [b for b in branches_ok if _nom_b(b) != CLE_NPEC]
+liste_b_sante = "\n".join(f"- {nettoyer(b)}" for b in branches_sante_ok)
+BRANCHE_REPLI = noms_b.get(_nom_b("AUTRES PROFESSIONNELS DE LA SANTE"))     # repli si aucune réponse exploitable
+
+def est_branche_npec(b):
+    return b is not None and not isinstance(b, list) and not pd.isna(b) and _nom_b(b) == CLE_NPEC
+
+PROMPT_BRANCHE_UNIQUE = """Voici la liste des BRANCHES PROFESSIONNELLES existantes (réponds par le NOM EXACT d'une de ces branches) :
 {branches}
 
 Métier à classer : {metier}
@@ -1095,7 +1114,11 @@ RÈGLES :
   mais il ne remplace jamais le métier et ne permet pas de déduire un diplôme ou une qualification absente de l'intitulé.
   Si le profil est « non précisé », ignore-le.
 - Ne déduis pas de diplôme, de qualification ou de spécialité absente de l'intitulé.
-- Un métier clairement sans lien avec la santé ou le médico-social va dans NON PRIS EN CHARGE.
+- Un métier clairement sans lien avec la santé ou le médico-social va dans NON PRIS EN CHARGE, MAIS seulement après avoir
+  vérifié qu'il ne correspond à AUCUNE profession de la LISTE DES PROFESSIONNELS DE SANTE ci-dessous (fautes, abréviations
+  et variantes comprises). Cette liste est un SUPPLÉMENT : elle ne remplace pas les définitions des branches, qui restent
+  prioritaires. Un métier de cette liste n'est jamais NON PRIS EN CHARGE : il va dans sa branche spécialisée, sinon dans
+  AUTRES PROFESSIONNELS DE LA SANTE, sinon AUCUNE s'il est ambigu.
 - Un métier clairement de santé sans branche spécialisée va dans AUTRES PROFESSIONNELS DE LA SANTE.
 - Réponds AUCUNE si l'affectation est AMBIGUË : plusieurs branches aussi plausibles les unes que les autres,
   intitulé trop vague pour trancher (agent, assistant, responsable, étudiant, santé, hôpital...), ou métier inintelligible.
@@ -1105,30 +1128,169 @@ DEFINITIONS DES BRANCHES A RESPECTER IMPERATIVEMENT :
 
 {precisions}
 
+LISTE DES PROFESSIONNELS DE SANTÉ (supplément, non exhaustive) :
+{liste}
+
 Réponds par UNE seule ligne au format :
-code ou AUCUNE | raison en 8 mots maximum
-Aucun autre texte."""
+nom exact de la branche ou AUCUNE | raison en 8 mots maximum
+Aucun autre texte. Ne réponds jamais par un numéro : uniquement le nom de la branche, tel qu'écrit dans la liste."""
 
 journal = []                          # trace des décisions : (métier, profil, résultat, branche(s), raison)
+
+# --- Garde-fou : un métier de LISTE_PROFESSIONS_SANTE n'est jamais forcé en NON PRIS EN CHARGE par la règle du profil ---
+FICHIER_LISTE = "metiers_liste_sante.json"      # mémoire : {métier: {"liste": true/false, "raison": ..., "date": ...}}
+METIERS_LISTE_SANTE = set()                     # métiers (de ce run) jugés dans LISTE_PROFESSIONS_SANTE
+
+PROMPT_METIER_LISTE = """Voici une LISTE DE PROFESSIONNELS DE SANTÉ (non exhaustive) :
+{liste}
+
+Pour chaque métier ci-dessous (saisi librement : fautes, abréviations et variantes comprises), juge s'il CORRESPOND à une
+profession de cette liste ou à une profession voisine du même type (même fonction, même secteur sanitaire, médico-social
+ou social). OUI si oui. NON seulement si le métier n'a clairement aucun lien avec cette liste. Ne déduis rien qui ne soit
+pas dans la valeur ; en cas de doute réel, réponds OUI (le métier sera alors classé normalement, rien n'est perdu).
+
+Réponds uniquement par des lignes au format :
+numéro | OUI ou NON | raison en 10 mots maximum
+Chaque numéro doit apparaître exactement une fois. Aucun autre texte.
+
+{lot}"""
+
+def _lire_liste_sante():
+    if not os.path.exists(FICHIER_LISTE):
+        return {}
+    try:
+        return json.load(open(FICHIER_LISTE, encoding="utf-8"))
+    except Exception:
+        return {}
+
+def _sauver_liste_sante(d):
+    tmp = FICHIER_LISTE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, FICHIER_LISTE)
+
+def verifier_metiers_liste_sante(metiers, chunk=20):
+    """Jugé par Albert : le métier correspond-il à LISTE_PROFESSIONS_SANTE ? Mémorisé dans FICHIER_LISTE (jamais re-jugé).
+    Met à jour METIERS_LISTE_SANTE ; chaque nouveau jugement est inscrit dans le journal du run.
+    Albert indisponible : métier non jugé ni mémorisé, retenté au prochain run (règle du profil appliquée ce run)."""
+    memoire = _lire_liste_sante()
+    METIERS_LISTE_SANTE.clear()
+    a_juger = []
+    for m in sorted(set(metiers)):
+        if m in memoire:
+            if memoire[m]["liste"]:
+                METIERS_LISTE_SANTE.add(m)
+        else:
+            a_juger.append(m)
+    print(f"{len(set(metiers))} métiers à vérifier contre la liste santé : {len(memoire)} en mémoire, "
+          f"{len(a_juger)} à juger en reasoning {EFFORT_B}", flush=True)
+    ids = dict(enumerate(a_juger))
+    aujourd_hui = time.strftime("%Y-%m-%d %H:%M")
+
+    def juger(liste_ids):
+        lot = "\n".join(f"{i}|{ids[i]}" for i in liste_ids)
+        rep = appeler(PROMPT_METIER_LISTE.format(liste=LISTE_PROFESSIONS_SANTE, lot=lot), effort=EFFORT_B)
+        for ligne in rep.splitlines():
+            parts = [x.strip() for x in ligne.strip().strip("`").split("|", 2)]
+            if len(parts) < 2 or not parts[0].isdigit() or parts[1].upper()[:3] not in ("OUI", "NON"):
+                continue
+            i = int(parts[0])
+            if i in ids and ids[i] not in memoire:
+                oui = parts[1].upper().startswith("OUI")
+                raison = parts[2] if len(parts) > 2 else ""
+                memoire[ids[i]] = {"liste": oui, "raison": raison, "date": aujourd_hui}
+                if oui:
+                    METIERS_LISTE_SANTE.add(ids[i])
+                    journal.append((ids[i], PROFIL_NPEC, "liste santé",
+                                    "", f"métier de LISTE_PROFESSIONS_SANTE : NON PRIS EN CHARGE du profil non imposé ({raison})"))
+
+    for tentative in range(2):                                         # 2e passe pour les oubliés
+        restes = [i for i in ids if ids[i] not in memoire]
+        for k in range(0, len(restes), chunk):
+            print(f"  liste santé : lot {k // chunk + 1}/{-(-len(restes) // chunk)} (passe {tentative + 1})", flush=True)
+            try:
+                juger(restes[k:k + chunk])
+            except Indisponible:
+                print("  Albert indisponible (liste santé) : métiers retentés au prochain run")
+        if a_juger:
+            _sauver_liste_sante(memoire)                               # enregistré après chaque passe
+    non_juges = [m for m in a_juger if m not in memoire]
+    if non_juges:
+        print(f"  {len(non_juges)} métiers non jugés (règle du profil appliquée ce run, retentés au prochain) : {non_juges[:20]}")
+    print(f"  {len(METIERS_LISTE_SANTE)} métiers dans la liste santé : leur branche n'est PAS forcée en {PROFIL_NPEC}", flush=True)
 
 def classer_high(metier, profil):
     """Retourne (branche, raison) ; branche = None si ambigu ; branche = False si pas de réponse exploitable."""
     try:
         rep = appeler(PROMPT_BRANCHE_UNIQUE.format(branches=liste_b, metier=metier, profil=texte_profil(profil),
-                                                   precisions=PRECISIONS),
+                                                   precisions=PRECISIONS, liste=LISTE_PROFESSIONS_SANTE),
                       effort=EFFORT_B)
     except Indisponible as e:
         return False, f"Albert indisponible ({e})"
     for ligne in rep.splitlines():
-        m = re.match(r"^\s*(AUCUNE|B\d+)\b\s*(?:\|\s*(.*))?$", ligne.strip().strip("`"), re.I)
-        if not m:
+        parts = [x.strip() for x in ligne.strip().strip("`").split("|", 1)]
+        if not parts[0]:
             continue
-        choix, raison = m.group(1).upper(), (m.group(2) or "").strip()
-        if choix == "AUCUNE":
+        choix = re.sub(r"^[-*\s]+", "", parts[0])
+        raison = parts[1] if len(parts) > 1 else ""
+        if choix.upper() == "AUCUNE":
             return None, raison or "ambigu"
-        if choix in codes_b:
-            return codes_b[choix], raison
+        if _nom_b(choix) in noms_b:                                    # nom exact, vérifié contre la liste des branches
+            return noms_b[_nom_b(choix)], raison
     return False, "réponse inexploitable"
+
+PROMPT_BRANCHE_SANTE_FORCEE = """La personne qui a déclaré le métier ci-dessous a pour profil : {profil}. Ce profil n'est PAS « NON PRIS EN CHARGE » :
+elle relève donc du périmètre de la santé, du médico-social ou du social. Le métier ne peut PAS être classé NON PRIS EN CHARGE.
+
+Métier à classer : {metier}
+Raison du premier classement (à ne pas suivre) : {raison_npec}
+
+Tu DOIS choisir UNE branche de la liste suivante (réponds par son NOM EXACT). NON PRIS EN CHARGE et AUCUNE sont INTERDITS.
+Toute branche sans lien avec la santé est interdite aussi.
+{branches}
+
+RÈGLES :
+- Choisis la branche de santé la plus proche du métier d'après les définitions ci-dessous ; une branche spécialisée seulement si le
+  métier correspond réellement à son périmètre, sans déduire de diplôme ou de qualification absente de l'intitulé.
+- Fonction de gestion, d'administration, d'organisation, de direction ou d'encadrement : ADMINISTRATIF / CADRE SANTE.
+- Mission d'accompagnement social, éducatif, d'autonomie, d'inclusion ou de soutien à la vie quotidienne : SERVICE MEDICO SOCIAL.
+- Métier de la santé, de la recherche ou de l'enseignement en santé, ou métier dont le domaine n'est pas précisé, sans branche
+  spécialisée qui convienne : AUTRES PROFESSIONNELS DE LA SANTE.
+- Le métier est saisi librement : corrige mentalement les fautes, abréviations et variantes sans modifier son sens.
+
+DEFINITIONS DES BRANCHES A RESPECTER IMPERATIVEMENT :
+
+{precisions}
+
+LISTE DES PROFESSIONNELS DE SANTÉ (supplément, non exhaustive) :
+{liste}
+
+Réponds par UNE seule ligne au format :
+nom exact de la branche | raison en 8 mots maximum
+Aucun autre texte. Ne réponds jamais par un numéro."""
+
+def classer_sante_forcee(metier, profil, raison_npec=""):
+    """2e passage quand le métier a été classé NON PRIS EN CHARGE alors que le profil ne l'est pas : le modèle DOIT choisir une branche
+    de santé. Retourne (branche, raison) ; (False, raison) si Albert est indisponible (rien n'est enregistré, retenté au prochain run).
+    Aucune réponse exploitable après 2 essais : repli AUTRES PROFESSIONNELS DE LA SANTE, signalé dans la raison."""
+    for essai in range(2):
+        try:
+            rep = appeler(PROMPT_BRANCHE_SANTE_FORCEE.format(
+                profil=texte_profil(profil) if norm_profil(profil) != NC else "non précisé", metier=metier,
+                raison_npec=raison_npec or "non précisée", branches=liste_b_sante,
+                precisions=PRECISIONS, liste=LISTE_PROFESSIONS_SANTE), effort=EFFORT_B)
+        except Indisponible as e:
+            return False, f"Albert indisponible ({e})"
+        for ligne in rep.splitlines():
+            parts = [x.strip() for x in ligne.strip().strip("`").split("|", 1)]
+            if not parts[0]:
+                continue
+            choix = re.sub(r"^[-*\s]+", "", parts[0])
+            if _nom_b(choix) in noms_b and _nom_b(choix) != CLE_NPEC:
+                return noms_b[_nom_b(choix)], parts[1] if len(parts) > 1 else ""
+    if BRANCHE_REPLI:
+        return BRANCHE_REPLI, "repli automatique : aucune réponse exploitable, branche de santé par défaut"
+    return False, "aucune réponse exploitable et branche de repli introuvable"
 
 def ajouter_a_liste(cle, anciennes):
     """Ambigu : dictionnaire[(métier, profil)] = liste contenant les anciennes branches, sans doublon.
@@ -1158,7 +1320,7 @@ def associer_branche(metier, branche, profil=None, classer=True, anciennes=None)
     cle = cle_mp(metier, profil)
     metier_nc = cle is None or cle[0].upper() == NC
 
-    if est_npec(profil):                                           # le profil impose la branche
+    if est_npec(profil) and not (not metier_nc and cle[0] in METIERS_LISTE_SANTE):   # le profil impose la branche (sauf métier de la liste santé)
         if classer and not metier_nc and corresp_metierxprofil_branche.get(cle) != PROFIL_NPEC:
             with verrou_corresp:
                 corresp_metierxprofil_branche[cle] = PROFIL_NPEC   # combinaison nouvelle : ajoutée et sauvegardée
@@ -1188,7 +1350,16 @@ def associer_branche(metier, branche, profil=None, classer=True, anciennes=None)
         journal.append((m, p, "ambigu", " | ".join(map(str, liste)), raison))
         print(f"  « {m} » | {p} ambigu ({raison}) : ancienne branche conservée, liste = {liste}")
         return branche
-    journal.append((m, p, "classé", b, raison))                    # non ambigu : nouvelle branche
+    statut_journal = "classé"
+    if est_branche_npec(b) and p != PROFIL_NPEC:                   # RÈGLE : profil non NPEC -> jamais la branche NPEC, branche de santé obligatoire
+        b2, raison2 = classer_sante_forcee(m, p, raison)
+        if b2 is False:
+            journal.append((m, p, "échec", "", f"NPEC refusé (profil {p}) mais 2e passage impossible : {raison2}"))
+            print(f"  « {m} » | {p} : NPEC refusé (profil non NPEC), 2e passage impossible : {raison2}")
+            return branche
+        raison = f"NPEC refusé car profil {p} non NPEC -> branche de santé : {raison2} (1er avis : {raison})"
+        b, statut_journal = b2, "classé (NPEC refusé)"
+    journal.append((m, p, statut_journal, b, raison))              # non ambigu : nouvelle branche
     print(f"  {m} | {p} -> {nettoyer(b)}  ({raison})")
     with verrou_corresp:
         corresp_metierxprofil_branche[cle] = b                     # clé = (métier, profil), valeur = nouvelle branche
@@ -1211,8 +1382,21 @@ def appliquer_branches(df, col_m="Métier", col_b="Branche professionnelle", col
     valides = (m_up != "") & (m_up != NC)
     base = pd.DataFrame({"m": m_str, "p": p_norm, "b": df[col_b]})[valides]
 
-    # 1. profil NON PRIS EN CHARGE : combinaisons nouvelles ajoutées en une seule écriture
+    # 0. garde-fou : avant d'imposer NON PRIS EN CHARGE (règle du profil), le métier est comparé à LISTE_PROFESSIONS_SANTE
     npec = base["p"] == PROFIL_NPEC
+    verifier_metiers_liste_sante(base.loc[npec, "m"])
+    dans_liste = base["m"].isin(METIERS_LISTE_SANTE)
+    retires = [k for k in {(m, PROFIL_NPEC) for m in base.loc[npec & dans_liste, "m"]}
+               if corresp_metierxprofil_branche.get(k) == PROFIL_NPEC]       # NPEC imposé automatiquement lors d'un ancien run
+    if retires:
+        with verrou_corresp:
+            for k in retires:
+                del corresp_metierxprofil_branche[k]                         # à reclasser normalement ci-dessous
+            sauver_corresp()
+        print(f"  {len(retires)} combinaisons (métier de la liste santé, profil {PROFIL_NPEC}) retirées du dictionnaire : reclassées")
+    npec = npec & ~dans_liste                                                # seules ces lignes gardent la règle du profil
+
+    # 1. profil NON PRIS EN CHARGE : combinaisons nouvelles ajoutées en une seule écriture
     nouveaux_npec = [k for k in {(m, PROFIL_NPEC) for m in base.loc[npec, "m"]}
                      if corresp_metierxprofil_branche.get(k) != PROFIL_NPEC]
     if nouveaux_npec:
@@ -1220,11 +1404,27 @@ def appliquer_branches(df, col_m="Métier", col_b="Branche professionnelle", col
             for k in nouveaux_npec:
                 corresp_metierxprofil_branche[k] = PROFIL_NPEC
             sauver_corresp()
-    print(f"{int((p_norm == PROFIL_NPEC).sum())} lignes au profil {PROFIL_NPEC} -> branche imposée "
-          f"({len(nouveaux_npec)} combinaisons ajoutées)")
+    print(f"{int((p_norm == PROFIL_NPEC).sum())} lignes au profil {PROFIL_NPEC} dont {int(dans_liste[base['p'] == PROFIL_NPEC].sum())} "
+          f"de métiers de la liste santé (non forcées) -> branche imposée pour les autres ({len(nouveaux_npec)} combinaisons ajoutées)")
 
     # 2. combinaisons (métier, profil) jamais rencontrées
     autres = base[~npec]
+    # 2 bis. règle : profil non NPEC -> jamais la branche NPEC. Une entrée déjà enregistrée avec NPEC pour un profil non NPEC
+    #        est retirée du dictionnaire et reclassée (branche de santé obligatoire).
+    a_revoir = set()
+    for m, p in set(zip(autres["m"], autres["p"])):
+        if p == PROFIL_NPEC:
+            continue
+        for k in dict.fromkeys([(m, p), (m.upper(), p)]):
+            if k in corresp_metierxprofil_branche and est_branche_npec(corresp_metierxprofil_branche[k]):
+                a_revoir.add(k)
+    if a_revoir:
+        with verrou_corresp:
+            for k in a_revoir:
+                del corresp_metierxprofil_branche[k]
+            sauver_corresp()
+        print(f"  {len(a_revoir)} entrées déjà enregistrées en {PROFIL_NPEC} pour un profil non {PROFIL_NPEC} retirées : reclassées "
+              f"en branche de santé : {sorted(a_revoir)[:20]}")
     inconnus = sorted({(m, p) for m, p in zip(autres["m"], autres["p"])
                        if (m, p) not in corresp_metierxprofil_branche
                        and (m.upper(), p) not in corresp_metierxprofil_branche})
@@ -1242,7 +1442,6 @@ def appliquer_branches(df, col_m="Métier", col_b="Branche professionnelle", col
     # 3. le dictionnaire est à jour : cette passe lit seulement le dictionnaire (aucune requête)
     return pd.Series([associer_branche(m, b, profil=p, classer=False)
                       for m, b, p in zip(df[col_m], df[col_b], p_norm)], index=df.index)
-
 
 
 # ---- MAIN : ajouter « import sys » avec les imports du haut du script ----
@@ -1296,8 +1495,6 @@ if __name__ == "__main__":
         converters={'Date': lambda x: pd.to_datetime(x, format='%d/%m/%Y', errors='coerce')},
     )
     df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
-    df = df[(df["Date"] >= "2025-07-01") & ((df["Date"] <= "2025-08-31"))]
-
     print(f"{len(df)} lignes lues")
 
     profil_base = df[COL_PROFIL].copy()          # valeur d'origine, avant l'étape 5
@@ -1309,13 +1506,13 @@ if __name__ == "__main__":
 
     # Etape 4
     df.loc[df["Orientation conseillée"] == "Psychologue en face à face Réseau SPS",
-           "Nom du spécialiste conseillé"] = "Psychologue SPS"
+           "Nom du spécialiste conseillée"] = "Psychologue SPS"
     df.loc[df["Orientation conseillée"] == "Psychologue en face à face Réseau SPS",
            "Orientation conseillée"] = "Psychologue en face à face"
     df.loc[df["Statut de l'appelant"] == "NON PRIS EN CHARGE", "Statut Code"] = "NC"
 
     # Etape 3
-    for col in ["Motif", "Sexe", "Orientation conseillée", "Métier", "Branche professionnelle"]:
+    for col in ["Motif", "Sexe", "Orientation conseillée", "Métier"]:
         df[col] = associer_colonne(df[col], col)
 
     # Profil : jugé par le modèle (profil, statut, branche) ; décisions et mémoire enregistrées dans transformations_profil_v2.xlsx
@@ -1324,8 +1521,6 @@ if __name__ == "__main__":
     df["Métier"] = df["Métier"].apply(lambda x: "NC" if (x == "NON RENSEIGNE") else x)
     pd.DataFrame(journal_profil, columns=["combinaison", "catégorie", "source", "raison"]) \
         .to_excel(base_nom + "_decisions_profil.xlsx", index=False)
-
-    #df.to_excel("test.xlsx", index = False)
 
     # Etape 6
     df["Branche professionnelle"] = appliquer_branches(df)

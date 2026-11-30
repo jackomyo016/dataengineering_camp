@@ -19,7 +19,7 @@ BRANCHES = donnees["BRANCHE PRO"].unique().tolist()
 
 
 API_KEY = os.environ.get("ALBERT_KEY", "")
-#API_KEY = "sk-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoxMDQ5OCwidG9rZW5faWQiOjk2NjUwLCJleHBpcmVzIjoxODI2NTc4ODAwfQ.MbkHNeK9_rT9HkXXDw4mWw-o79ybf55sP6ieCiBvW8I"
+API_KEY = "sk-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoxMDQ5OCwidG9rZW5faWQiOjk2NjUwLCJleHBpcmVzIjoxODI2NTc4ODAwfQ.MbkHNeK9_rT9HkXXDw4mWw-o79ybf55sP6ieCiBvW8I"
 
 URL = "https://albert.api.etalab.gouv.fr/v1/chat/completions"
 MODELE = "openai/gpt-oss-120b"
@@ -201,7 +201,16 @@ REGLES COMPLEMENTAIRES
   NON PRIS EN CHARGE.
 - Un étudiant ou élève dans une filière de santé : branche du métier visé (étudiant infirmier : INFIRMIER).
   Un étudiant hors santé : NON PRIS EN CHARGE.
-- Un professionnel de santé retraité garde la branche de son métier. Si c'est retraité 
+- Un professionnel de santé retraité garde la branche de son métier. Si c'est retraité
+
+
+- Une fonction d'assistance, d'auxiliaire ou d'aide (assistant, auxiliaire, aide) n'est jamais rattachée à la branche du métier assisté :
+  assistant dentaire, assistant vétérinaire, auxiliaire vétérinaire, assistant radiologue, assistant du médecin vont dans
+  AUTRES PROFESSIONNELS DE LA SANTE, pas dans DENTISTE, VETERINAIRE ou MEDECIN.
+- VETERINAIRE regroupe uniquement les vétérinaires. Un soigneur ou soignant animalier n'est pas un vétérinaire :
+  AUTRES PROFESSIONNELS DE LA SANTE.
+- AMP, AES, aide médico-psychologique et accompagnant éducatif et social : SERVICE MEDICO SOCIAL.
+- Veilleur de nuit, surveillant de nuit et auxiliaire de nuit : une seule branche pour ces trois métiers, à choisir (voir ci-dessous).
 """
 
 # Définitions alignées sur les noms de branches utilisés
@@ -1480,6 +1489,8 @@ def ecrire_excel(feuilles, chemin):
 
 
 if __name__ == "__main__":
+
+
     parser = argparse.ArgumentParser(description="Transforme du fichier via le tuto")
     parser.add_argument("fichier_excel", help="Chemin du fichier XLSX à traiter")
     parser.add_argument("--sortie", default=None, help="Fichier XLSX de sortie (défaut : <entrée>_transforme.xlsx)")
@@ -1512,8 +1523,12 @@ if __name__ == "__main__":
     df.loc[df["Statut de l'appelant"] == "NON PRIS EN CHARGE", "Statut Code"] = "NC"
 
     # Etape 3
-    for col in ["Motif", "Sexe", "Orientation conseillée", "Métier"]:
+    for col in ["Motif", "Sexe", "Orientation conseillée", "Métier", "Branche professionnelle"]:
         df[col] = associer_colonne(df[col], col)
+
+
+
+        
 
     # Profil : jugé par le modèle (profil, statut, branche) ; décisions et mémoire enregistrées dans transformations_profil_v2.xlsx
     profil_entree, branche_avant = df[COL_PROFIL].copy(), df[COL_BRANCHE].copy()
@@ -1562,3 +1577,6 @@ if __name__ == "__main__":
     print(f"  correspondance colonnes: correspondance_colonnes.xlsx")
     print(f"  log de la console      : {base_nom}_log.txt")
     print(df.head(20))
+    for val in df["BRANCHE PRO"].unique():
+        if("ADMINISTRATIF" in val):
+            print(val)

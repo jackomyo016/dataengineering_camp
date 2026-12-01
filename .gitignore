@@ -266,6 +266,8 @@ terraform.rc
 
 
 pipeline/notebook.ipynb
+*vide*
+*.bak*
 *.csv
 *.xlsx
 *DS_Store

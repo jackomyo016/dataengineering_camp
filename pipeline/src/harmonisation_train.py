@@ -1068,6 +1068,152 @@ noms_mps = {_cle_n(b): b for b in CHOIX_MPS}
 liste_mps = "\n".join(f"- {b}" for b in CHOIX_MPS)
 print(f"{len(CHOIX_MPS)} branches possibles (métier x profil x statut) : {CHOIX_MPS}")
 
+# --- Liste de référence des professions de santé (LISTE_PROFESSIONS_SANTE) -------------------------------
+# Chaque entrée de la liste est reliée à sa branche. Ces professions ne peuvent JAMAIS être classées hors santé
+# (NON PRIS EN CHARGE / JOURNALISTE / BRANCHE_SANTE_INCONNUE) : la liste de référence prime sur le jugement du
+# modèle, qui a déjà déclassé le sapeur-pompier en NON PRIS EN CHARGE.
+PROFESSIONS_SANTE_REFERENCE = {
+    # Professions médicales et de la pharmacie
+    "chirurgien-dentiste": "DENTISTE",
+    "medecin": "MEDECIN",
+    "pharmacien": "PHARMACIEN",
+    "preparateur en pharmacie": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "physicien medical": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "sage-femme": "SAGE FEMME",
+    # Auxiliaires médicaux
+    "aide-soignant": "AIDE SOIGNANT",
+    "ambulancier": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "assistant dentaire": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "assistant de regulation medicale": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "audioprothesiste": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "auxiliaire de puericulture": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "dieteticien": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "epithesiste": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "ergotherapeute": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "infirmier": "INFIRMIER",
+    "manipulateur en electroradiologie": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "masseur-kinesitherapeute": "KINE",
+    "opticien-lunetier": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "orthesiste": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "orthophoniste": "ORTHOPHONISTE",
+    "orthoptiste": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "pedicure-podologue": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "psychomotricien": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "technicien de laboratoire medical": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "kine": "KINE",
+    "kinesitherapeute": "KINE",
+    "ide": "INFIRMIER",
+    "ash": "AGENT DE SERVICE ASH",
+    # Autres professions réglementées (secteur sanitaire, médico-social et social)
+    "accompagnateur a la mobilite": "SERVICE MEDICO SOCIAL",
+    "accompagnateur de personnes agees": "SERVICE MEDICO SOCIAL",
+    "aesh": "SERVICE MEDICO SOCIAL",
+    "agent de creche": "SERVICE MEDICO SOCIAL",
+    "agent de service medico-social": "AGENT DE SERVICE ASH",
+    "aide a domicile": "SERVICE MEDICO SOCIAL",
+    "aide medico-psychologique": "SERVICE MEDICO SOCIAL",
+    "aide menager": "AGENT DE SERVICE ASH",
+    "assistant audioprothesiste": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "assistant en soins en gerontologie": "AIDE SOIGNANT",
+    "assistant familial": "SERVICE MEDICO SOCIAL",
+    "assistant medical": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "assistante maternelle": "SERVICE MEDICO SOCIAL",
+    "auxiliaire de vie sociale": "SERVICE MEDICO SOCIAL",
+    "avs": "SERVICE MEDICO SOCIAL",
+    "amp": "SERVICE MEDICO SOCIAL",
+    "aes": "SERVICE MEDICO SOCIAL",
+    "auxiliaire veterinaire": "VETERINAIRE",
+    "cadre d'intervention socio-educative": "SERVICE MEDICO SOCIAL",
+    "cadre de sante": "ADMINISTRATIF / CADRE SANTE",
+    "cadre et agent administratif": "ADMINISTRATIF / CADRE SANTE",
+    "cadre et agent logistique": "AGENT DE SERVICE ASH",
+    "cadre et agent technique": "AGENT DE SERVICE ASH",
+    "agent des services hospitaliers": "AGENT DE SERVICE ASH",
+    "brancardier": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "chiropracteur": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "conseiller en economie sociale et familiale": "SERVICE MEDICO SOCIAL",
+    "delegue de l'assurance maladie": "ADMINISTRATIF / CADRE SANTE",
+    "directeur des soins": "ADMINISTRATIF / CADRE SANTE",
+    "educateur specialise": "SERVICE MEDICO SOCIAL",
+    "educateur de jeunes enfants": "SERVICE MEDICO SOCIAL",
+    "eje": "SERVICE MEDICO SOCIAL",
+    "educateur technique specialise": "SERVICE MEDICO SOCIAL",
+    "encadrant et responsable d'unite d'intervention sociale": "SERVICE MEDICO SOCIAL",
+    "enseignant en activite physique adaptee": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "ingenieur biomedical": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "metiers de l'industrie pharmaceutique": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "moniteur educateur": "SERVICE MEDICO SOCIAL",
+    "ostéopathe": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "osteopathe animalier": "VETERINAIRE",
+    "prothesiste dentaire": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "psychologue": "PSYCHOLOGUE",
+    "psychotherapeute": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "sapeur-pompier": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "secretaire medical": "ADMINISTRATIF / CADRE SANTE",
+    "technicien de l'intervention sociale et familiale": "SERVICE MEDICO SOCIAL",
+    "veterinaire": "VETERINAIRE",
+    "visiteur medical": "AUTRES PROFESSIONNELS DE LA SANTE",
+    # Autres professions non réglementées
+    "directeur et coordonnateur de msp et cpts": "ADMINISTRATIF / CADRE SANTE",
+    "mediateur en sante": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "optometriste": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "psychanalyste": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "sophrologue": "AUTRES PROFESSIONNELS DE LA SANTE",
+}
+
+_MOTS_VIDES = {"A", "AU", "AUX", "D", "DE", "DES", "DU", "EN", "ET", "L", "LA", "LE", "LES", "POUR", "SUR"}
+# Mots qui changent le métier : « ASSISTANT DU MEDECIN » ou « DRH CLINIQUE VETERINAIRE » ne sont pas médecins/vétérinaires.
+_MOTS_QUALIFICATIFS = {"ASSISTANT", "ASSISTANTE", "AUXILIAIRE", "CADRE", "CHARGE", "CHARGE", "CHEF", "CHEFFE",
+                       "CONSULTANT", "COORDINATEUR", "COORDINATRICE", "DELEGUE", "DIRECTEUR", "DIRECTRICE", "DRH",
+                       "GESTIONNAIRE", "RESPONSABLE", "SECRETAIRE", "TECHNICIEN", "TECHNICIENNE"}
+
+
+def _mots_cle(texte):
+    """Mots significatifs d'un nom de métier ou d'une entrée de la liste (sans mots vides, pluriels ramenés au singulier)."""
+    mots = {w for w in _cle_n(texte).split() if w not in _MOTS_VIDES}
+    return {w[:-1] if len(w) >= 4 and w.endswith("S") else w for w in mots}
+
+
+_REF_SANTE = sorted(((_mots_cle(p), b) for p, b in PROFESSIONS_SANTE_REFERENCE.items()), key=lambda x: -len(x[0]))
+_BRANCHES_HORS_SANTE = {_cle_n(b) for b in ("NON PRIS EN CHARGE", "JOURNALISTE", BRANCHE_SANTE_INCONNUE)}
+
+# Professions que le modèle a déjà déclassées hors santé alors que la liste les protège : branche imposée, toujours.
+PROFESSIONS_SANTE_IMPOSEES = {
+    "SAPEUR POMPIER": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "SAPEUR POMPIER PROFESSIONNEL": "AUTRES PROFESSIONNELS DE LA SANTE",
+}
+
+
+def _branche_reference(metier):
+    """Branche de la liste de référence si le métier nomme explicitement une de ses professions (sinon None).
+    Le métier doit contenir tous les mots de l'entrée (« SAPEUR POMPIER PROFESSIONNEL » contient « sapeur-pompier »),
+    pour qu'un mot vague seul (AGENT, CADRE, ASSISTANT) ne déclenche pas la règle. Un métier introduit par un mot
+    qui change la fonction (ASSISTANT DU MEDECIN, DRH CLINIQUE VETERINAIRE...) n'est reconnu que sur correspondance exacte."""
+    mots = _mots_cle(metier)
+    if not mots:
+        return None
+    for ref, branche in _REF_SANTE:
+        if ref and ref == mots:
+            return branche
+    if mots & _MOTS_QUALIFICATIFS:
+        return None
+    for ref, branche in _REF_SANTE:
+        if ref and ref <= mots:
+            return branche
+    return None
+
+
+def _branche_imposee(metier):
+    """Branche imposée par la liste de référence, sinon None (appliquée quel que soit le jugement du modèle)."""
+    return PROFESSIONS_SANTE_IMPOSEES.get(_cle_n(metier))
+
+
+def _branche_secours(metier, branche):
+    """Une profession de la liste de référence ne peut pas rester hors santé : renvoie sa branche, sinon None."""
+    if _cle_n(branche) not in _BRANCHES_HORS_SANTE:
+        return None
+    return _branche_reference(metier)
+
 def cle_mps(metier, profil, statut):
     """(métier, profil normalisé, statut) ; métier ou statut vide / NAN / NON RENSEIGNE -> NC."""
     def v(x):
@@ -1133,7 +1279,10 @@ CAS PARTICULIERS (issus de la relecture manuelle) :
   ANIMATEUR -> SERVICE MEDICO SOCIAL ; ANALYSTE, DOCTORANT, FORMATEUR, MEDIATEUR, THERAPEUTE -> AUTRES PROFESSIONNELS
   DE LA SANTE. Ne pas les envoyer en BRANCHE_SANTE_INCONNUE : ce sont des métiers connus.
 
-LISTE DES PROFESSIONS DE SANTÉ (complément, non exhaustive) :
+LISTE DES PROFESSIONS DE SANTÉ — RÉFÉRENCE À RESPECTER :
+Toute profession citée ci-dessous EST une profession de santé : elle ne peut JAMAIS recevoir NON PRIS EN CHARGE,
+même si tu penses qu'elle n'exerce pas un soin (ex. SAPEUR POMPIER, AMBULANCIER, BRANCARDIER, SECRETAIRE MEDICAL).
+Si aucune branche précise ne lui correspond, choisis AUTRES PROFESSIONNELS DE LA SANTE.
 {liste}
 
 Réponds par UNE ligne par entrée, dans l'ordre et sans rien d'autre.
@@ -1194,6 +1343,11 @@ def appliquer_branches_statut(df, col_m="Métier", col_b="Branche professionnell
     print(f"Branches (métier x profil x statut) : {len(uniques)} combinaisons uniques : "
           f"{len(uniques) - len(inconnues)} en mémoire, {len(inconnues)} inconnues, "
           f"{len(a_juger)} jugée(s) en reasoning {EFFORT_B}")
+    hors_sante = [k for k in uniques
+                  if _branche_secours(k[0], mem.get(sep(k), {}).get("branche", ""))]
+    if hors_sante:
+        print(f"  ATTENTION : {len(hors_sante)} profession(s) de la liste de référence classée(s) hors santé en mémoire, "
+              f"branche imposée à la sortie : {[sep(k) for k in hors_sante[:5]]}")
     for k in uniques:
         if sep(k) in mem:
             journal_mps.append((*k, mem[sep(k)]["branche"], "mémoire", mem[sep(k)].get("raison", "")))
@@ -1217,6 +1371,10 @@ def appliquer_branches_statut(df, col_m="Métier", col_b="Branche professionnell
             for k in lot:
                 if k in res:
                     b, raison = res[k]
+                    imposee = _branche_imposee(k[0]) or _branche_secours(k[0], b)
+                    if imposee and _cle_n(b) != _cle_n(imposee):
+                        raison = f"{raison} Profession de la liste de référence -> {imposee}."
+                        b = imposee
                     mem[sep(k)] = {"branche": b, "raison": raison, "date": time.strftime("%Y-%m-%d %H:%M")}
                     journal_mps.append((*k, b, "jugé (high)", raison))
                 else:
@@ -1233,7 +1391,12 @@ def appliquer_branches_statut(df, col_m="Métier", col_b="Branche professionnell
         print(f"  {len(echecs)} combinaison(s) non traitée(s), branche inchangée : {echecs[:20]}")
     nb_inc = sum(1 for k in uniques if mem.get(sep(k), {}).get("branche") == BRANCHE_SANTE_INCONNUE)
     print(f"  dont {nb_inc} combinaison(s) en {BRANCHE_SANTE_INCONNUE}")
-    return pd.Series([mem[sep(k)]["branche"] if sep(k) in mem else old for k, old in zip(cles, df[col_b])], index=df.index)
+
+    def branche_finale(k, old):
+        b = mem[sep(k)]["branche"] if sep(k) in mem else old
+        return _branche_imposee(k[0]) or _branche_secours(k[0], b) or b
+
+    return pd.Series([branche_finale(k, old) for k, old in zip(cles, df[col_b])], index=df.index)
 
 def tableau_mps(df):
     """Résumé enregistrable : une ligne par combinaison de la mémoire présente dans les données, avec nb_lignes."""

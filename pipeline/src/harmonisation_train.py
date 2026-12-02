@@ -1,7 +1,7 @@
 """
 Module pour harmoniser certaines colonnes (Métier, Motif, Orientation Conseillée, Sexe) + Branche
 
-- Le profil n'est PAS modifié (MODIFIER_PROFIL = False, ou option --modifier-profil pour le réactiver).
+- Le profil n'est modifié qu'à l'étape 5 (AP-HP), puis à l'étape 7, APRÈS le calcul de la branche (d'après métier, branche, statut).
 - La branche est déterminée d'après (MÉTIER, PROFIL, STATUT) ; résultats mémorisés dans corresp_metierxprofilxstatut.json.
   Santé quasi certaine mais domaine inconnu : BRANCHE_SANTE_INCONNUE.
 """
@@ -39,7 +39,7 @@ BRANCHES = ['AUTRES PROFESSIONNELS DE LA SANTE',
 
 
 # La clé ne doit JAMAIS être écrite en dur dans le code : elle se lit dans le fichier .env (ALBERT_KEY=...)
-API_KEY = os.environ.get("ALBERT_KEY", "")
+API_KEY = os.environ.get("ALBERT_KEY_KARIM", "")
 
 URL = "https://albert.api.etalab.gouv.fr/v1/chat/completions"
 MODELE = "openai/gpt-oss-120b"
@@ -1410,10 +1410,222 @@ def tableau_mps(df):
     return pd.DataFrame(lignes, columns=colonnes).sort_values("nb_lignes", ascending=False)
 
 
+### 4.Profil d'après MÉTIER x BRANCHE x STATUT (à coller AVANT le bloc « MAIN », après tableau_mps)
+# Mémoire : corresp_profil_metierxbranchexstatut.json   clé "métier||branche||statut" -> {"profil", "raison", "date"}
+
+FICHIER_PBS = "corresp_profil_metierxbranchexstatut.json"
+verrou_pbs = threading.Lock()
+journal_pbs = []                                       # (métier, branche, statut, profil, source, raison)
+BRANCHES_HORS_SANTE_PBS = {_cle_n("NON PRIS EN CHARGE"), _cle_n("JOURNALISTE")}
+noms_profils = {_cle_n(p): p for p in PROFILS}
+liste_profils = "\n".join(f"- {p}" for p in PROFILS)
+
+
+def cle_pbs(metier, branche, statut):
+    """(métier, branche, statut) ; vide / NAN / NON RENSEIGNE -> NC."""
+    def v(x):
+        return NC if x is None or pd.isna(x) or str(x).strip().upper() in {"", "NAN", "NON RENSEIGNE"} else str(x).strip()
+    return (v(metier), v(branche), v(statut))
+
+
+def _lire_pbs():
+    try:
+        with open(FICHIER_PBS, encoding="utf-8") as f:
+            brut = json.load(f)
+    except Exception:
+        return {}
+    return {k: x for k, x in brut.items() if isinstance(x, dict) and _cle_n(x.get("profil", "")) in noms_profils}
+
+
+def _sauver_pbs(mem):
+    """Écriture atomique, à appeler sous verrou_pbs."""
+    tmp = FICHIER_PBS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(mem, f, ensure_ascii=False, indent=1, sort_keys=True)
+    os.replace(tmp, FICHIER_PBS)
+
+
+STATUTS_ETUDIANT_PBS = {_cle_n("ETUDIANT"), _cle_n("ETUDIANT EN SANTE")}
+STATUTS_NPEC_PBS = {_cle_n("NON PRIS EN CHARGE"), _cle_n("ETUDIANT HORS SANTE")}
+_RE_METIER_FORMATION = re.compile(r"^(ETUDIANT|ETUDIANTE|ELEVE|INTERNE|EXTERNE)\b")
+
+
+def profil_par_regle(metier, branche, statut):
+    """Profil imposé par le code (None = laissé au jugement du modèle). Ces règles priment sur la mémoire JSON, ce qui
+    corrige aussi d'anciennes décisions incohérentes. Ordre de priorité :
+    1. statut NON PRIS EN CHARGE ou ETUDIANT HORS SANTE                    -> NON PRIS EN CHARGE
+       (le même statut recevait des profils différents : ADMINISTRATIF CADRE DE SANTE -> PROFESSIONNEL, INFIRMIER -> NPEC)
+    2. branche NON PRIS EN CHARGE / JOURNALISTE (sauf profession de la liste de référence) -> NON PRIS EN CHARGE
+    3. statut ETUDIANT ou ETUDIANT EN SANTE (branche de santé)              -> ETUDIANT EN SANTE
+    4. métier qui commence par ETUDIANT / ELEVE / INTERNE / EXTERNE (branche de santé) -> ETUDIANT EN SANTE
+       (INTERNE avec statut SALARIE était classé PROFESSIONNEL alors que INTERNE MEDECINE l'était en ETUDIANT)
+    Retourne (profil, raison) ou None."""
+    sc, bc = _cle_n(statut), _cle_n(branche)
+    if sc in STATUTS_NPEC_PBS:
+        return PROFIL_NPEC, f"règle : statut {statut} -> non pris en charge"
+    if bc in BRANCHES_HORS_SANTE_PBS and not _branche_reference(metier):
+        return PROFIL_NPEC, f"règle : branche {branche} sans lien avec la santé"
+    if sc in STATUTS_ETUDIANT_PBS:
+        return PROFIL_ETUDIANT, f"règle : statut {statut} avec branche de santé -> étudiant en santé"
+    if _RE_METIER_FORMATION.match(_cle_n(metier)):
+        return PROFIL_ETUDIANT, f"règle : métier {metier} = personne en formation, branche de santé"
+    return None
+
+
+PROMPT_PBS = """Voici les PROFILS possibles pour une personne qui contacte un service d'aide aux professionnels de santé
+(réponds par le NOM EXACT d'un de ces profils) :
+{profils}
+
+Pour chaque ligne ci-dessous, tu connais le MÉTIER, la BRANCHE professionnelle (déjà déterminée) et le STATUT de l'appelant.
+Détermine son profil.
+
+RÈGLES :
+- PROFESSIONNEL DE SANTE : la personne exerce (ou a exercé, si retraitée) un métier lié à la santé, au soin, au paramédical,
+  à la pharmacie, au médico-social, au social, à la petite enfance, au vétérinaire ou à une fonction administrative,
+  logistique ou technique de la santé, et n'est PAS en formation.
+- ETUDIANT EN SANTE : la personne est EN FORMATION (étudiant, élève, interne, externe, apprenti, stagiaire en formation, ou
+  toute formulation équivalente, fautes et abréviations comprises) dans une filière de santé ou liée à la santé.
+  Le statut est l'indice principal pour savoir si la personne est en formation.
+- NON PRIS EN CHARGE : la personne n'a aucun lien avec la santé (branche NON PRIS EN CHARGE ou JOURNALISTE, métier sans lien avec
+  la santé), ou n'a pas de métier (SANS EMPLOI, DEMANDEUR D'EMPLOI, SANS PROFESSION, GRAND PUBLIC), ou est étudiante hors santé.
+- La BRANCHE est l'indice principal du lien avec la santé : une branche de santé (MEDECIN, INFIRMIER, SERVICE MEDICO SOCIAL,
+  AUTRES PROFESSIONNELS DE LA SANTE, BRANCHE_SANTE_INCONNUE...) donne ETUDIANT EN SANTE ou PROFESSIONNEL DE SANTE selon le statut.
+  Un statut SALARIE, LIBERAL, RETRAITE ou NC avec une branche de santé donne PROFESSIONNEL DE SANTE.
+- Branche NON PRIS EN CHARGE ou JOURNALISTE : NON PRIS EN CHARGE, sauf si le MÉTIER est explicitement une profession de la
+  liste ci-dessous (alors profil de santé selon le statut).
+- Un statut d'étudiant avec une branche hors santé : NON PRIS EN CHARGE.
+- Statut ETUDIANT HORS SANTE ou statut NON PRIS EN CHARGE : toujours NON PRIS EN CHARGE, quelle que soit la branche.
+- Statut ETUDIANT ou ETUDIANT EN SANTE avec une branche de santé : toujours ETUDIANT EN SANTE.
+- Un métier qui désigne une personne en formation (ETUDIANT, ELEVE, INTERNE, EXTERNE...) avec une branche de santé :
+  ETUDIANT EN SANTE, même si le statut est SALARIE.
+- Ne déduis rien qui ne soit pas dans le métier, la branche ou le statut.
+
+LISTE DES PROFESSIONS DE SANTÉ (référence) :
+{liste}
+
+Réponds par UNE ligne par entrée, dans l'ordre et sans rien d'autre.
+Recopie EXACTEMENT le métier, la branche et le statut de l'entrée, chacun dans sa colonne :
+numéro | métier | branche | statut | NOM EXACT DU PROFIL | raison en 12 mots maximum
+
+Chaque numéro doit apparaître exactement une fois. Aucun autre texte.
+
+Entrées (numéro | MÉTIER | BRANCHE | STATUT) :
+{lot}"""
+
+
+def _juger_pbs(cles):
+    """Un appel reasoning high pour un lot de clés -> {clé: (profil, raison)}.
+    Une ligne n'est acceptée que si son numéro ET la clé recopiée correspondent à l'entrée envoyée."""
+    texte = "\n".join(f"{i} | {m} | {b} | {s}" for i, (m, b, s) in enumerate(cles, 1))
+    rep = appeler(PROMPT_PBS.format(profils=liste_profils, liste=LISTE_PROFESSIONS_SANTE, lot=texte), effort=EFFORT_B)
+    res, vus = {}, set()
+    for ligne in rep.splitlines():
+        parts = [x.strip() for x in ligne.split("|", 5)]
+        if len(parts) < 6 or not parts[0].isdigit():
+            continue
+        i = int(parts[0])
+        if not (1 <= i <= len(cles)) or i in vus:
+            continue
+        attendu = cles[i - 1]
+        if tuple(_cle_n(x) for x in parts[1:4]) != tuple(_cle_n(x) for x in attendu):
+            continue                                   # clé recopiée ≠ entrée : ligne rejetée
+        p = noms_profils.get(_cle_n(parts[4]))
+        if not p:
+            continue                                   # profil inconnu : ligne rejetée
+        vus.add(i)
+        res[attendu] = (p, parts[5])
+    return res
+
+
+def appliquer_profil_apres_branche(df, col_m="Métier", col_b="Branche professionnelle", col_profil=COL_PROFIL,
+                                   col_statut=COL_STATUT, chunk=10, workers=4, max_nouvelles=None):
+    """Profil de chaque ligne d'après (métier, branche, statut), à appeler APRÈS le calcul de la branche.
+    - règles du code (profil_par_regle) : statuts NON PRIS EN CHARGE / ETUDIANT HORS SANTE / ETUDIANT, branche hors santé,
+      métier en formation -> décidé sans appel, et prioritaire sur la mémoire
+    - combinaison jamais vue : jugée en reasoning high, enregistrée dans corresp_profil_metierxbranchexstatut.json
+      (sauvegarde après chaque lot) ; combinaison connue : reprise de la mémoire, sans appel
+    - échec / Albert indisponible : le profil actuel de la ligne reste inchangé, rien n'est enregistré (ré-essayé au prochain run)"""
+    mem = _lire_pbs()
+    cles = pd.Series([cle_pbs(m, b, s) for m, b, s in zip(df[col_m], df[col_b], df[col_statut])], index=df.index)
+    uniques = list(dict.fromkeys(cles))
+    sep = lambda k: SEP.join(k)
+
+    def par_le_code(k):
+        return profil_par_regle(*k)
+
+    # La mémoire peut contenir d'anciennes décisions contraires aux règles : elles sont corrigées et resauvegardées.
+    corriges = []
+    for k in uniques:
+        r = par_le_code(k)
+        if r and sep(k) in mem and _cle_n(mem[sep(k)]["profil"]) != _cle_n(r[0]):
+            corriges.append((*k, mem[sep(k)]["profil"], r[0]))
+            mem[sep(k)] = {"profil": r[0], "raison": r[1] + " (ancienne décision corrigée)",
+                           "date": time.strftime("%Y-%m-%d %H:%M")}
+    if corriges:
+        with verrou_pbs:
+            _sauver_pbs(mem)
+        print(f"  {len(corriges)} ancienne(s) décision(s) de la mémoire corrigée(s) par les règles : {corriges[:10]}")
+
+    inconnues = sorted(k for k in uniques if sep(k) not in mem and not par_le_code(k))
+    a_juger = inconnues if max_nouvelles is None else inconnues[:max_nouvelles]
+    print(f"Profils (métier x branche x statut) : {len(uniques)} combinaisons uniques : "
+          f"{sum(1 for k in uniques if par_le_code(k))} décidées par le code, "
+          f"{sum(sep(k) in mem for k in uniques)} en mémoire, {len(inconnues)} inconnues, "
+          f"{len(a_juger)} jugée(s) en reasoning {EFFORT_B}")
+    for k in uniques:
+        if par_le_code(k):
+            journal_pbs.append((*k, par_le_code(k)[0], "règle (code)", par_le_code(k)[1]))
+        elif sep(k) in mem:
+            journal_pbs.append((*k, mem[sep(k)]["profil"], "mémoire", mem[sep(k)].get("raison", "")))
+
+    etat, debut, echecs = {"faites": 0}, time.time(), []
+
+    def traiter(lot):
+        try:
+            res = _juger_pbs(lot)
+            manquantes = [k for k in lot if k not in res]
+            if manquantes:
+                print(f"  lot incomplet : {len(res)}/{len(lot)} valides, {len(manquantes)} rejugée(s) individuellement", flush=True)
+            for k in manquantes:
+                res.update(_juger_pbs([k]))
+        except Indisponible:
+            print("  Albert indisponible : lot laissé inchangé", flush=True)
+            res = {}
+        with verrou_pbs:
+            for k in lot:
+                if k in res:
+                    p, raison = res[k]
+                    mem[sep(k)] = {"profil": p, "raison": raison, "date": time.strftime("%Y-%m-%d %H:%M")}
+                    journal_pbs.append((*k, p, "jugé (high)", raison))
+                else:
+                    echecs.append(k)
+                    journal_pbs.append((*k, "", "ÉCHEC (profil inchangé)", ""))
+            _sauver_pbs(mem)
+            etat["faites"] += len(lot)
+            print(f"  {etat['faites']}/{len(a_juger)} combinaisons jugées ({time.time() - debut:.0f}s)", flush=True)
+
+    lots = [a_juger[d:d + chunk] for d in range(0, len(a_juger), chunk)]
+    with ThreadPoolExecutor(workers) as ex:
+        list(ex.map(traiter, lots))
+    if echecs:
+        print(f"  {len(echecs)} combinaison(s) non traitée(s), profil inchangé : {echecs[:20]}")
+
+    def profil_final(k, old):
+        r = par_le_code(k)
+        if r:                                          # les règles priment toujours sur la mémoire
+            return r[0]
+        if sep(k) in mem:
+            return noms_profils[_cle_n(mem[sep(k)]["profil"])]
+        return old
+
+    resultat = pd.Series([profil_final(k, old) for k, old in zip(cles, df[col_profil])], index=df.index)
+    print(resultat.value_counts(dropna=False).to_string())
+    return resultat
+
+
 # =====================================================================================================
 # MAIN
-# MODIFIER_PROFIL = False : aucune fonctionnalité ne modifie le profil (étape 5 AP-HP, traiter_profil).
-# Pour les réactiver : MODIFIER_PROFIL = True ici, ou option --modifier-profil en ligne de commande.
+# Le profil est modifié à l'étape 5 (AP-HP), puis à l'étape 7, après la branche (appliquer_profil_apres_branche).
 # =====================================================================================================
 MODIFIER_PROFIL = False
 
@@ -1454,19 +1666,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Transforme du fichier via le tuto")
     parser.add_argument("fichier_excel", help="Chemin du fichier XLSX à traiter")
     parser.add_argument("--sortie", default=None, help="Fichier XLSX de sortie (défaut : <entrée>_transforme.xlsx)")
-    parser.add_argument("--modifier-profil", action="store_true",
-                        help="Réactive les fonctionnalités qui modifient le profil (désactivées par défaut)")
     parser.add_argument("--max-nouvelles-mps", type=int, default=None,
                         help="Nombre maximum de nouvelles combinaisons métier x profil x statut à juger. "
                              "0 = aucune ; les combinaisons non jugées gardent leur branche actuelle.")
     args = parser.parse_args()
-    if args.modifier_profil:
-        MODIFIER_PROFIL = True
 
     base_nom = os.path.splitext(args.fichier_excel)[0]
     sortie = args.sortie or base_nom + "_transforme.xlsx"
     sys.stdout = Tee(base_nom + "_log.txt")           # LOG COMPLET de la console
-    print(f"=== Run du {time.strftime('%Y-%m-%d %H:%M:%S')} : {args.fichier_excel} (MODIFIER_PROFIL={MODIFIER_PROFIL}) ===")
+    print(f"=== Run du {time.strftime('%Y-%m-%d %H:%M:%S')} : {args.fichier_excel} ===")
 
     df = pd.read_excel(
         args.fichier_excel,
@@ -1475,9 +1683,7 @@ if __name__ == "__main__":
     df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
     print(f"{len(df)} lignes lues")
 
-    profil_base = df[COL_PROFIL].copy()          # valeur d'origine
-
-    # Etape 5 (modifie le profil) : désactivée tant que MODIFIER_PROFIL = False
+    # Etape 5 (seule modification du profil avant la branche)
     df.loc[(df["Profil de l'appelant"] == "AP-HP") & (df["Statut de l'appelant"] == "ETUDIANT EN SANTE"), "Profil de l'appelant"] = "ETUDIANT EN SANTE"
     df.loc[(df["Profil de l'appelant"] == "AP-HP") & (df["Statut de l'appelant"] == "NC"), "Profil de l'appelant"] = "NON PRIS EN CHARGE"
     df.loc[(df["Profil de l'appelant"] == "AP-HP") & (df["Statut de l'appelant"].isin(["SALARIE", "LIBERAL", "RETRAITE"])), "Profil de l'appelant"] = "PROFESSIONNEL DE SANTE"
@@ -1491,15 +1697,8 @@ if __name__ == "__main__":
 
     # Etape 3 : harmonisation des colonnes (la branche est recalculée à l'étape 6)
     for col in ["Motif", "Sexe", "Orientation conseillée", "Métier", "Branche professionnelle"]:
-        df[col] = associer_colonne(df[col], col)
+        df[col] = associer_colonne(df[col], col) 
     df["Métier"] = df["Métier"].apply(lambda x: "NC" if (x == "NON RENSEIGNE") else x)
-
-    # Profil : jugé par le modèle (uniquement si MODIFIER_PROFIL)
-    profil_entree, branche_avant = df[COL_PROFIL].copy(), df[COL_BRANCHE].copy()
-    if MODIFIER_PROFIL:
-        df[COL_PROFIL] = traiter_profil(df[COL_PROFIL], df[COL_STATUT], df[COL_BRANCHE])
-        pd.DataFrame(journal_profil, columns=["combinaison", "catégorie", "source", "raison"]) \
-            .to_excel(base_nom + "_decisions_profil.xlsx", index=False)
 
     # Etape 6 : branche d'après (métier, profil, statut) ; décisions dans corresp_metierxprofilxstatut.json
     df["Branche professionnelle"] = appliquer_branches_statut(df, max_nouvelles=args.max_nouvelles_mps)
@@ -1509,14 +1708,14 @@ if __name__ == "__main__":
     df["Branche professionnelle"] = df["Branche professionnelle"].map(
         lambda b: noms_mps.get(_cle_n(b), b) if pd.notna(b) and str(b).strip() else b
     )
-    combos = None
-    if MODIFIER_PROFIL:
-        combos = exporter_toutes_combinaisons(profil_base, profil_entree, df[COL_STATUT], branche_avant,
-                                              df[COL_PROFIL], df[COL_BRANCHE])
-
     # --- Enregistrement de TOUT ---
     dec_branche = pd.DataFrame(journal_mps, columns=["metier", "profil", "statut", "branche", "source", "raison"])
     resume_mps = tableau_mps(df)
+
+    # Etape 7 : profil d'après (métier, branche, statut), juste après la branche ; décisions dans corresp_profil_metierxbranchexstatut.json
+    # (placé après tableau_mps pour que ce résumé utilise encore le profil d'origine, clé de la mémoire des branches)
+    df[COL_PROFIL] = appliquer_profil_apres_branche(df, max_nouvelles=args.max_nouvelles_mps)
+    dec_profil = pd.DataFrame(journal_pbs, columns=["metier", "branche", "statut", "profil", "source", "raison"])
 
     df = df.sort_values(by=["Date", "Heure"], ascending=[False, False])
     df.columns = ["PROFIL APPELANT" if name_col == "Profil de l'appelant"
@@ -1525,15 +1724,14 @@ if __name__ == "__main__":
     #df = df.drop(columns=["Statut de l'appelant"])
 
     chemin_final = ecrire_excel({"donnees": df}, sortie)
-    feuilles_suivi = {"decisions_branche": dec_branche, "combinaisons_mps": resume_mps}
-    if combos is not None:
-        feuilles_suivi["combinaisons_profil"] = combos
+    feuilles_suivi = {"decisions_branche": dec_branche, "combinaisons_mps": resume_mps, "decisions_profil": dec_profil}
     chemin_suivi = ecrire_excel(feuilles_suivi, base_nom + "_suivi.xlsx")
 
     print(f"\n=== Enregistré ===")
     print(f"  données finales        : {chemin_final} ({len(df)} lignes)")
     print(f"  suivi du run           : {chemin_suivi} ({', '.join(feuilles_suivi)})")
     print(f"  mémoire métier x profil x statut : {FICHIER_MPS}")
+    print(f"  mémoire profil (métier x branche x statut) : {FICHIER_PBS}")
     print(f"  correspondance colonnes: correspondance_colonnes.xlsx")
     print(f"  log de la console      : {base_nom}_log.txt")
     print(df.head(20))

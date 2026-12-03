@@ -57,6 +57,7 @@ services:
     environment:
       SECRET_GCP_SERVICE_ACCOUNT_JSON: $SECRET_GCP_SERVICE_ACCOUNT_JSON
       GEMINI_KEY: ${GEMINI_KEY}
+      ALBERT_KEY_KARIM: ${ALBERT_KEY_KARIM}
 
       KESTRA_CONFIGURATION: |
         datasources:

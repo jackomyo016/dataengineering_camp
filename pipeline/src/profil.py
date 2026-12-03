@@ -35,6 +35,7 @@ avec_reasoning = [True]
 verrou_cache = threading.Lock()
 
 NC = "NC"
+VALEURS_SANS_INFO = {"", "NAN", "NA", "NONE", "NULL", "NON RENSEIGNE"}
 EFFORT_B = "high"
 SEP = "||"
 COL_PROFIL = "Profil de l'appelant"
@@ -190,7 +191,7 @@ PROFESSIONS_SANTE_REFERENCE = {
     "avs": "SERVICE MEDICO SOCIAL",
     "amp": "SERVICE MEDICO SOCIAL",
     "aes": "SERVICE MEDICO SOCIAL",
-    "auxiliaire veterinaire": "VETERINAIRE",
+    "auxiliaire veterinaire": "AUTRES PROFESSIONNELS DE LA SANTE",
     "cadre d'intervention socio-educative": "SERVICE MEDICO SOCIAL",
     "cadre de sante": "ADMINISTRATIF / CADRE SANTE",
     "cadre et agent administratif": "ADMINISTRATIF / CADRE SANTE",
@@ -212,7 +213,7 @@ PROFESSIONS_SANTE_REFERENCE = {
     "metiers de l'industrie pharmaceutique": "AUTRES PROFESSIONNELS DE LA SANTE",
     "moniteur educateur": "SERVICE MEDICO SOCIAL",
     "ostéopathe": "AUTRES PROFESSIONNELS DE LA SANTE",
-    "osteopathe animalier": "VETERINAIRE",
+    "osteopathe animalier": "AUTRES PROFESSIONNELS DE LA SANTE",
     "prothesiste dentaire": "AUTRES PROFESSIONNELS DE LA SANTE",
     "psychologue": "PSYCHOLOGUE",
     "psychotherapeute": "AUTRES PROFESSIONNELS DE LA SANTE",
@@ -228,34 +229,99 @@ PROFESSIONS_SANTE_REFERENCE = {
     "sophrologue": "AUTRES PROFESSIONNELS DE LA SANTE",
 }
 
+# Spécialités et libellés fréquents qui relèvent explicitement d'une branche de santé.
+SPECIALITES_SANTE_REFERENCE = {
+    # Spécialités médicales
+    "anesthesiste": "MEDECIN",
+    "angiologue": "MEDECIN",
+    "cancerologue": "MEDECIN",
+    "cardiologue": "MEDECIN",
+    "chirurgien": "MEDECIN",
+    "dermatologue": "MEDECIN",
+    "generaliste": "MEDECIN",
+    "geriatre": "MEDECIN",
+    "gynecologue": "MEDECIN",
+    "pediatre": "MEDECIN",
+    "psychiatre": "MEDECIN",
+    "radiologue": "MEDECIN",
+    "urgentiste": "MEDECIN",
+    # Dentaire
+    "chirurgie dentaire": "DENTISTE",
+    "dentiste": "DENTISTE",
+    "implotologue": "DENTISTE",
+    "orthodentiste": "DENTISTE",
+    "pedo-dentiste": "DENTISTE",
+    # Pharmacie
+    "pharmacien-toxicologue": "PHARMACIEN",
+    "pharmacienne": "PHARMACIEN",
+    # Soins infirmiers
+    "ibode": "INFIRMIER",
+    "infirmiere": "INFIRMIER",
+    "puericultrice": "INFIRMIER",
+    # Variantes féminines fréquentes
+    "aide-soignante": "AIDE SOIGNANT",
+    "assistante dentaire": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "assistante medicale": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "secretaire medicale": "ADMINISTRATIF / CADRE SANTE",
+    # Variantes de libellés fréquentes
+    "auxiliaire ambulancier": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "auxiliaire de vie": "SERVICE MEDICO SOCIAL",
+    "auxiliaire medical": "AUTRES PROFESSIONNELS DE LA SANTE",
+    # Filières de formation explicites
+    "etudiant en medecine": "MEDECIN",
+    "externe en medecine": "MEDECIN",
+    "interne en medecine": "MEDECIN",
+    "doctorant en medecine": "MEDECIN",
+    # Libellés paramédicaux fréquents (fautes comprises)
+    "asistant dentaire": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "auxillaire de puericulture": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "auxiliaire puericultrice": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "ergoth2rapeute": "AUTRES PROFESSIONNELS DE LA SANTE",
+    "kinesitherapie": "KINE",
+}
+PROFESSIONS_SANTE_REFERENCE.update(SPECIALITES_SANTE_REFERENCE)
+
 _MOTS_VIDES = {"A", "AU", "AUX", "D", "DE", "DES", "DU", "EN", "ET", "L", "LA", "LE", "LES", "POUR", "SUR"}
 _MOTS_QUALIFICATIFS = {"ASSISTANT", "ASSISTANTE", "AUXILIAIRE", "CADRE", "CHARGE", "CHEF", "CHEFFE",
                        "CONSULTANT", "COORDINATEUR", "COORDINATRICE", "DELEGUE", "DIRECTEUR", "DIRECTRICE", "DRH",
                        "GESTIONNAIRE", "RESPONSABLE", "SECRETAIRE", "TECHNICIEN", "TECHNICIENNE"}
 
 
+def _mots_ordre(texte):
+    """Mots significatifs dans l'ordre du libellé (sans mots vides, pluriels ramenés au singulier)."""
+    mots = [w for w in _cle_n(texte).split() if w not in _MOTS_VIDES]
+    return [w[:-1] if len(w) >= 4 and w.endswith("S") else w for w in mots]
+
+
 def _mots_cle(texte):
     """Mots significatifs d'un nom de métier ou d'une entrée de la liste (sans mots vides, pluriels ramenés au singulier)."""
-    mots = {w for w in _cle_n(texte).split() if w not in _MOTS_VIDES}
-    return {w[:-1] if len(w) >= 4 and w.endswith("S") else w for w in mots}
+    return set(_mots_ordre(texte))
 
 
 _REF_SANTE = sorted(((_mots_cle(p), b) for p, b in PROFESSIONS_SANTE_REFERENCE.items()), key=lambda x: -len(x[0]))
+_REF_SANTE_ORDRE = sorted(((_mots_ordre(p), b) for p, b in PROFESSIONS_SANTE_REFERENCE.items()), key=lambda x: -len(x[0]))
 
 
 def _branche_reference(metier):
     """Branche de la liste de référence si le métier nomme explicitement une de ses professions (sinon None).
-    Un métier introduit par un mot qui change la fonction (ASSISTANT DU MEDECIN...) n'est reconnu que sur correspondance exacte."""
-    mots = _mots_cle(metier)
+    La profession doit être exacte ou commencer le libellé : les mots ajoutés après (RESPONSABLE, HOSPITALIER...)
+    ne changent pas la fonction. Un métier introduit par un qualificatif (ASSISTANT DU MEDECIN...) n'est reconnu
+    que sur correspondance exacte, pour ne pas confondre l'assistant avec la profession citée."""
+    mots = _mots_ordre(metier)
     if not mots:
         return None
     for ref, branche in _REF_SANTE:
-        if ref and ref == mots:
+        if ref and ref == set(mots):
             return branche
-    if mots & _MOTS_QUALIFICATIFS:
+    # Profession en tête de libellé : MEDECIN RESPONSABLE, CADRE DE SANTE HOSPITALIER...
+    for ref, branche in _REF_SANTE_ORDRE:
+        if ref and mots[:len(ref)] == ref:
+            return branche
+    # Profession présente plus loin, acceptée seulement sans qualificatif devant (ANCIEN MEDECIN...).
+    if set(mots) & _MOTS_QUALIFICATIFS:
         return None
     for ref, branche in _REF_SANTE:
-        if ref and ref <= mots:
+        if ref and ref <= set(mots):
             return branche
     return None
 
@@ -267,14 +333,15 @@ FICHIER_PBS = "corresp_profil_metierxbranchexstatut.json"
 verrou_pbs = threading.Lock()
 journal_pbs = []                                       # (métier, branche, statut, profil, source, raison)
 BRANCHES_HORS_SANTE_PBS = {_cle_n("NON PRIS EN CHARGE"), _cle_n("JOURNALISTE")}
+BRANCHES_SANS_INFO_PBS = {_cle_n(x) for x in ("NC",) + tuple(VALEURS_SANS_INFO)}
 noms_profils = {_cle_n(p): p for p in PROFILS}
 liste_profils = "\n".join(f"- {p}" for p in PROFILS)
 
 
 def cle_pbs(metier, branche, statut):
-    """(métier, branche, statut) ; vide / NAN / NON RENSEIGNE -> NC."""
+    """(métier, branche, statut) ; vide / NAN / NA / NONE / NULL / NON RENSEIGNE -> NC."""
     def v(x):
-        return NC if x is None or pd.isna(x) or str(x).strip().upper() in {"", "NAN", "NON RENSEIGNE"} else str(x).strip()
+        return NC if x is None or pd.isna(x) or str(x).strip().upper() in VALEURS_SANS_INFO else str(x).strip()
     return (v(metier), v(branche), v(statut))
 
 
@@ -297,7 +364,17 @@ def _sauver_pbs(mem):
 
 STATUTS_ETUDIANT_PBS = {_cle_n("ETUDIANT"), _cle_n("ETUDIANT EN SANTE")}
 STATUTS_NPEC_PBS = {_cle_n("NON PRIS EN CHARGE"), _cle_n("ETUDIANT HORS SANTE")}
-_RE_METIER_FORMATION = re.compile(r"^(ETUDIANT|ETUDIANTE|ELEVE|INTERNE|EXTERNE)\b")
+STATUTS_ACTIFS_PBS = {_cle_n("SALARIE"), _cle_n("LIBERAL"), _cle_n("RETRAITE"), _cle_n("NC")}
+_RE_METIER_FORMATION = re.compile(
+    r"^(ETUDIANT|ETUDIANTE|ELEVE|INTERNE|EXTERNE|APPRENTI|APPRENTIE|STAGIAIRE|DOCTORANT|DOCTORANTE)\b")
+
+
+def _branche_liee_sante(branche):
+    """Branche exploitable et liée à la santé : ni vide, ni NC, ni NON PRIS EN CHARGE / JOURNALISTE."""
+    if branche is None or pd.isna(branche) or not str(branche).strip():
+        return False
+    c = _cle_n(branche)
+    return c not in BRANCHES_HORS_SANTE_PBS and c not in BRANCHES_SANS_INFO_PBS
 
 
 def profil_par_regle(metier, branche, statut):
@@ -306,17 +383,22 @@ def profil_par_regle(metier, branche, statut):
     1. statut NON PRIS EN CHARGE ou ETUDIANT HORS SANTE                    -> NON PRIS EN CHARGE
     2. branche NON PRIS EN CHARGE / JOURNALISTE (sauf profession de la liste de référence) -> NON PRIS EN CHARGE
     3. statut ETUDIANT ou ETUDIANT EN SANTE (branche de santé)              -> ETUDIANT EN SANTE
-    4. métier qui commence par ETUDIANT / ELEVE / INTERNE / EXTERNE (branche de santé) -> ETUDIANT EN SANTE
+    4. métier qui commence par ETUDIANT / ELEVE / INTERNE / EXTERNE / APPRENTI / STAGIAIRE / DOCTORANT
+       (branche de santé)                                                   -> ETUDIANT EN SANTE
+    5. branche de santé avec statut SALARIE / LIBERAL / RETRAITE / NC       -> PROFESSIONNEL DE SANTE
     Retourne (profil, raison) ou None."""
     sc, bc = _cle_n(statut), _cle_n(branche)
     if sc in STATUTS_NPEC_PBS:
         return PROFIL_NPEC, f"règle : statut {statut} -> non pris en charge"
     if bc in BRANCHES_HORS_SANTE_PBS and not _branche_reference(metier):
         return PROFIL_NPEC, f"règle : branche {branche} sans lien avec la santé"
-    if sc in STATUTS_ETUDIANT_PBS:
+    branche_sante = _branche_liee_sante(branche) or bool(_branche_reference(metier))
+    if sc in STATUTS_ETUDIANT_PBS and branche_sante:
         return PROFIL_ETUDIANT, f"règle : statut {statut} avec branche de santé -> étudiant en santé"
-    if _RE_METIER_FORMATION.match(_cle_n(metier)):
+    if _RE_METIER_FORMATION.match(_cle_n(metier)) and branche_sante:
         return PROFIL_ETUDIANT, f"règle : métier {metier} = personne en formation, branche de santé"
+    if branche_sante and sc in STATUTS_ACTIFS_PBS:
+        return PROFIL_SANTE, f"règle : branche de santé et statut {statut} -> professionnel de santé"
     return None
 
 
@@ -344,8 +426,9 @@ RÈGLES :
 - Un statut d'étudiant avec une branche hors santé : NON PRIS EN CHARGE.
 - Statut ETUDIANT HORS SANTE ou statut NON PRIS EN CHARGE : toujours NON PRIS EN CHARGE, quelle que soit la branche.
 - Statut ETUDIANT ou ETUDIANT EN SANTE avec une branche de santé : toujours ETUDIANT EN SANTE.
-- Un métier qui désigne une personne en formation (ETUDIANT, ELEVE, INTERNE, EXTERNE...) avec une branche de santé :
-  ETUDIANT EN SANTE, même si le statut est SALARIE.
+- Un métier qui désigne une personne en formation (ETUDIANT, ELEVE, INTERNE, EXTERNE, APPRENTI, STAGIAIRE,
+  DOCTORANT...) avec une branche de santé : ETUDIANT EN SANTE, même si le statut est SALARIE, LIBERAL ou RETRAITE.
+  En cas de contradiction, le métier de formation prime sur le statut actif.
 - Ne déduis rien qui ne soit pas dans le métier, la branche ou le statut.
 
 LISTE DES PROFESSIONS DE SANTÉ (référence) :

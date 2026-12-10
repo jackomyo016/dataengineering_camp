@@ -620,6 +620,7 @@ if __name__ == "__main__":
                   for name_col in df.columns]
     # df = df.drop(columns=["Statut de l'appelant"])
 
+    df = df.drop(columns=["Statut de l'appelant"])
     chemin_final = ecrire_excel({"donnees": df}, sortie)
     chemin_suivi = ecrire_excel({"decisions_profil": dec_profil}, base_nom + "_suivi_profil.xlsx")
 

@@ -377,6 +377,7 @@ def ecrire_excel(feuilles, chemin):
 # MAIN
 # =====================================================================================================
 if __name__ == "__main__":
+    
     parser = argparse.ArgumentParser(description="Script 1/3 : étapes 5, 4, 3 (profil AP-HP, orientation SPS, harmonisation)")
     parser.add_argument("fichier_excel", help="Chemin du fichier XLSX brut à traiter")
     parser.add_argument("--sortie", default=None, help="Fichier XLSX de sortie (défaut : <entrée>_etape1.xlsx)")
@@ -401,7 +402,7 @@ if __name__ == "__main__":
 
     # Etape 4
     df.loc[df["Orientation conseillée"] == "Psychologue en face à face Réseau SPS",
-           "Nom du spécialiste conseillée"] = "Psychologue SPS"
+           "Nom du spécialiste conseillé"] = "Psychologue SPS"
     df.loc[df["Orientation conseillée"] == "Psychologue en face à face Réseau SPS",
            "Orientation conseillée"] = "Psychologue en face à face"
     df.loc[df["Statut de l'appelant"] == "NON PRIS EN CHARGE", "Statut Code"] = "NC"

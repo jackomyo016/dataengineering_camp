@@ -1,0 +1,1125 @@
+id: modification_gcp_brute
+namespace: zoomcamp
+
+variables:
+  file: "staging_brut_sps.csv"
+  gcs_file: "gs://{{kv('GCP_BUCKET_NAME_SPS')}}/{{vars.file}}"
+  data: '{{ outputs.to_csv_new["uri"] }}'
+
+tasks:
+
+  - id: if_modification
+    type: io.kestra.plugin.core.flow.If
+    condition: "{{ trigger.count > 0}}"
+    then:
+
+      - id: log_changes
+        type: io.kestra.plugin.core.log.Log
+        message: |
+          Spreadsheet '{{ trigger.modifications[0].spreadsheetTitle }}' was modified by {{ trigger.modifications[0].lastModifyingUser }}.
+          Detected {{ trigger.count }} modification(s).
+
+      - id: extract_data_fromGoogle
+        type: io.kestra.plugin.googleworkspace.sheets.Read
+        store: true
+        spreadsheetId: "{{ kv('SPS_SPREADSHEET_ID') }}"
+        valueRender: FORMATTED_VALUE
+        serviceAccount: "{{ secret('GCP_SERVICE_ACCOUNT_JSON') }}"
+        header: true
+
+      - id: to_csv_new
+        type: io.kestra.plugin.serdes.csv.IonToCsv
+        from: "{{ outputs.extract_data_fromGoogle.uris.ete_26 }}"
+        header: true
+        quoteMode: NON_NUMERIC
+
+      - id: upload_to_gcs
+        type: io.kestra.plugin.gcp.gcs.Upload
+        serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+        projectId: "{{kv('GCP_PROJECT_ID')}}"
+        from: "{{render(vars.data)}}"
+        to: "{{render(vars.gcs_file)}}"
+
+
+      - id: create_table_sps_brute
+        type: io.kestra.plugin.gcp.bigquery.Query
+        serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+        projectId: "{{kv('GCP_PROJECT_ID')}}"
+        location: "{{kv('GCP_LOCATION')}}"
+        sql: |
+          CREATE OR REPLACE TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.staging_brute_sps`
+          (
+              call_id BYTES OPTIONS (description = 'Call ID'),
+              content_id BYTES OPTIONS (description = 'Content ID'),
+              type STRING OPTIONS (description = 'Call type'),
+              entreprise STRING OPTIONS (description = 'Entreprise'),
+              debut DATETIME OPTIONS (description = 'Debut'),
+              fin DATETIME OPTIONS (description = 'Fin'),
+              motif STRING OPTIONS (description = 'Motif'),
+              duree TIME OPTIONS (description = 'Call time'),
+              avis INT64 OPTIONS (description = 'Notes'),
+              departement STRING OPTIONS (description = 'Department'),
+              age INT64 OPTIONS (description = 'Age'),
+              sexe STRING OPTIONS (description = 'Gender'),
+              orientation_conseillee STRING OPTIONS (description = 'Orientation conseillée'),
+              code_anact STRING OPTIONS (description = 'ANACT Code'),
+              profil_appelant STRING OPTIONS (description = 'Profil'),
+              statut_appelant STRING OPTIONS (description = 'Statut'),
+              branche_professionnelle STRING OPTIONS (description = 'Branche'),
+              gravite_appel STRING OPTIONS (description = 'Gravité'),
+              nom_specialiste_conseille STRING OPTIONS (description = 'Nom du spécialiste'),
+              addiction_oui_non_quel_produit STRING OPTIONS (description = 'Addiction'),
+              metier STRING OPTIONS (description = 'Métier')
+          );
+
+
+      - id: create_table_sps_brute_ext
+        type: io.kestra.plugin.gcp.bigquery.Query
+        serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+        projectId: "{{kv('GCP_PROJECT_ID')}}"
+        location: "{{kv('GCP_LOCATION')}}"
+        sql: |
+          CREATE OR REPLACE EXTERNAL TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.staging_brute_sps_ext`
+          (
+              type STRING OPTIONS (description = 'Call type'),
+              entreprise STRING OPTIONS (description = 'Entreprise'),
+              debut STRING OPTIONS (description = 'Debut'),
+              fin STRING OPTIONS (description = 'Fin'),
+              duree STRING OPTIONS (description = 'Call time'),
+              motif STRING OPTIONS (description = 'Motif'),
+              avis STRING OPTIONS (description = 'Notes'),
+              departement STRING OPTIONS (description = 'Department'),
+              age STRING OPTIONS (description = 'Age'),
+              sexe STRING OPTIONS (description = 'Gender'),
+              orientation_conseillee STRING OPTIONS (description = 'Orientation conseillée'),
+              code_anact STRING OPTIONS (description = 'ANACT Code'),
+              profil_appelant STRING OPTIONS (description = 'Profil'),
+              statut_appelant STRING OPTIONS (description = 'Statut'),
+              branche_professionnelle STRING OPTIONS (description = 'Branche'),
+              gravite_appel STRING OPTIONS (description = 'Gravité'),
+              nom_specialiste_conseille STRING OPTIONS (description = 'Nom du spécialiste'),
+              addiction_oui_non_quel_produit STRING OPTIONS (description = 'Addiction'),
+              metier STRING OPTIONS (description = 'Métier')
+          )
+          OPTIONS (
+              format = 'CSV',
+              uris = ['{{render(vars.gcs_file)}}'],
+              skip_leading_rows = 1,
+              ignore_unknown_values = TRUE
+          );
+
+
+
+      - id: table_brute_tmp
+        type: io.kestra.plugin.gcp.bigquery.Query
+        serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+        projectId: "{{kv('GCP_PROJECT_ID')}}"
+        location: "{{kv('GCP_LOCATION')}}"
+        sql: |
+          CREATE OR REPLACE TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.staging_brute_sps_tmp`
+          AS
+          SELECT
+            MD5(CONCAT(
+              COALESCE(debut, ''), '|',
+              COALESCE(fin, ''), '|',
+              COALESCE(duree, '')
+            )) AS call_id,
+            MD5(CONCAT(
+              COALESCE(type, ''), '|',
+              COALESCE(entreprise, ''), '|',
+              COALESCE(motif, ''), '|',
+              COALESCE(avis, ''), '|',
+              COALESCE(departement, ''), '|',
+              COALESCE(age, ''), '|',
+              COALESCE(sexe, ''), '|',
+              COALESCE(orientation_conseillee, ''), '|',
+              COALESCE(code_anact, ''), '|',
+              COALESCE(profil_appelant, ''), '|',
+              COALESCE(statut_appelant, ''), '|',
+              COALESCE(branche_professionnelle, ''), '|',
+              COALESCE(gravite_appel, ''), '|',
+              COALESCE(nom_specialiste_conseille, ''), '|',
+              COALESCE(addiction_oui_non_quel_produit, ''), '|',
+              COALESCE(metier, '')
+            )) AS content_id,
+            PARSE_DATETIME('%d/%m/%Y %H:%M', debut) AS debut,
+            PARSE_DATETIME('%d/%m/%Y %H:%M', fin) AS fin,
+            PARSE_TIME('%H:%M:%S', duree) AS duree,
+            SAFE_CAST(SAFE_CAST(NULLIF((CASE WHEN (age='' or (SAFE_CAST(age AS FLOAT64)) <= 4) THEN '' ELSE age END), '') AS FLOAT64) AS INT64)  AS age,
+            SAFE_CAST(SAFE_CAST(NULLIF((CASE WHEN (avis='') THEN '' ELSE avis END), '') AS FLOAT64) AS INT64) AS avis,
+            * EXCEPT(debut, fin, duree, age, avis)
+
+          FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.staging_brute_sps_ext`
+          ORDER BY debut, fin;
+
+
+      - id: sps_merge
+        type: io.kestra.plugin.gcp.bigquery.Query
+        serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+        projectId: "{{kv('GCP_PROJECT_ID')}}"
+        location: "{{kv('GCP_LOCATION')}}"
+        sql: |
+          MERGE INTO `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.staging_brute_sps` T
+          USING `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.staging_brute_sps_tmp` S
+          ON T.call_id = S.call_id
+
+          WHEN NOT MATCHED THEN
+            INSERT (
+              call_id,
+              content_id,
+              type,
+              entreprise,
+              debut,
+              fin,
+              motif,
+              duree,
+              avis,
+              departement,
+              age,
+              sexe,
+              orientation_conseillee,
+              code_anact,
+              profil_appelant,
+              statut_appelant,
+              branche_professionnelle,
+              gravite_appel,
+              nom_specialiste_conseille,
+              addiction_oui_non_quel_produit,
+              metier
+            )
+            VALUES (
+              S.call_id,
+              S.content_id,
+              S.type,
+              S.entreprise,
+              S.debut,
+              S.fin,
+              S.motif,
+              S.duree,
+              S.avis,
+              S.departement,
+              S.age,
+              S.sexe,
+              S.orientation_conseillee,
+              S.code_anact,
+              S.profil_appelant,
+              S.statut_appelant,
+              S.branche_professionnelle,
+              S.gravite_appel,
+              S.nom_specialiste_conseille,
+              S.addiction_oui_non_quel_produit,
+              S.metier
+            );
+
+
+      - id: find_deleted_data
+        type: io.kestra.plugin.gcp.bigquery.Query
+        fetchType: STORE
+        serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+        projectId: "{{kv('GCP_PROJECT_ID')}}"
+        location: "{{kv('GCP_LOCATION')}}"
+        sql: |
+          -- Lignes supprimées dans le Google Sheets BRUT --
+          SELECT old_t.* REPLACE (
+              TO_BASE64(old_t.call_id) AS call_id,
+              TO_BASE64(old_t.content_id) AS content_id
+            )
+          FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.sps_brute` AS old_t
+          LEFT JOIN `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.staging_brute_sps` AS stg
+            ON stg.call_id = old_t.call_id
+          WHERE stg.call_id IS NULL;
+
+
+      - id: find_added_data
+        type: io.kestra.plugin.gcp.bigquery.Query
+        fetchType: STORE
+        serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+        projectId: "{{kv('GCP_PROJECT_ID')}}"
+        location: "{{kv('GCP_LOCATION')}}"
+        sql: |
+          -- Lignes ajoutées dans le Google Sheets BRUT --
+          SELECT stg.* REPLACE (
+              TO_BASE64(stg.call_id) AS call_id,
+              TO_BASE64(stg.content_id) AS content_id
+            )
+          FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.staging_brute_sps` AS stg
+          LEFT JOIN `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.sps_brute` AS old_t
+            ON stg.call_id = old_t.call_id
+          WHERE old_t.call_id IS NULL;
+
+      - id: find_modified_data
+        type: io.kestra.plugin.gcp.bigquery.Query
+        fetchType: STORE
+        serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+        projectId: "{{kv('GCP_PROJECT_ID')}}"
+        location: "{{kv('GCP_LOCATION')}}"
+        sql: |
+          -- Lignes modifiées dans le Google Sheets BRUT (lignes complètes) --
+          SELECT stg.*, old_t.*
+          FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.sps_brute` AS old_t
+          INNER JOIN `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.staging_brute_sps` AS stg
+            ON stg.call_id = old_t.call_id
+          WHERE stg.content_id IS DISTINCT FROM old_t.content_id;
+
+
+      - id: if_add
+        type: io.kestra.plugin.core.flow.If
+        condition: "{{ outputs.find_added_data.size > 0}}"
+        then:
+          - id: to_csv_dataadd
+            type: io.kestra.plugin.serdes.csv.IonToCsv
+            from: "{{ outputs.find_added_data.uri }}"
+            header: true
+            quoteMode: NON_NUMERIC
+
+          - id: upload_to_gcs_add
+            type: io.kestra.plugin.gcp.gcs.Upload
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            from: "{{ outputs.to_csv_dataadd.uri }}"
+            to: "gs://{{kv('GCP_BUCKET_NAME_SPS')}}/added_data.csv"
+
+
+          - id: create_added_table
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+              CREATE OR REPLACE TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_brute_sps`
+              (
+                  call_id BYTES OPTIONS (description = 'Call ID'),
+                  content_id BYTES OPTIONS (description = 'Content ID'),
+                  type STRING OPTIONS (description = 'Call type'),
+                  entreprise STRING OPTIONS (description = 'Entreprise'),
+                  debut DATETIME OPTIONS (description = 'Debut'),
+                  fin DATETIME OPTIONS (description = 'Fin'),
+                  motif STRING OPTIONS (description = 'Motif'),
+                  duree TIME OPTIONS (description = 'Call time'),
+                  avis INT64 OPTIONS (description = 'Notes'),
+                  departement STRING OPTIONS (description = 'Department'),
+                  age INT64 OPTIONS (description = 'Age'),
+                  sexe STRING OPTIONS (description = 'Gender'),
+                  orientation_conseillee STRING OPTIONS (description = 'Orientation conseillée'),
+                  code_anact STRING OPTIONS (description = 'ANACT Code'),
+                  profil_appelant STRING OPTIONS (description = 'Profil'),
+                  statut_appelant STRING OPTIONS (description = 'Statut'),
+                  branche_professionnelle STRING OPTIONS (description = 'Branche'),
+                  gravite_appel STRING OPTIONS (description = 'Gravité'),
+                  nom_specialiste_conseille STRING OPTIONS (description = 'Nom du spécialiste'),
+                  addiction_oui_non_quel_produit STRING OPTIONS (description = 'Addiction'),
+                  metier STRING OPTIONS (description = 'Métier')
+              );
+
+          - id: create_added_table_ext
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+              CREATE OR REPLACE EXTERNAL TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_brute_sps_ext`
+              (
+                  call_id STRING OPTIONS (description = 'ID CALL'),
+                  content_id STRING OPTIONS (description = 'ID content'),
+                  type STRING OPTIONS (description = 'Call type'),
+                  entreprise STRING OPTIONS (description = 'Entreprise'),
+                  debut STRING OPTIONS (description = 'Debut'),
+                  fin STRING OPTIONS (description = 'Fin'),
+                  motif STRING OPTIONS (description = 'Motif'),
+                  duree STRING OPTIONS (description = 'Call time'),
+                  avis STRING OPTIONS (description = 'Notes'),
+                  departement STRING OPTIONS (description = 'Department'),
+                  age STRING OPTIONS (description = 'Age'),
+                  sexe STRING OPTIONS (description = 'Gender'),
+                  orientation_conseillee STRING OPTIONS (description = 'Orientation conseillée'),
+                  code_anact STRING OPTIONS (description = 'ANACT Code'),
+                  profil_appelant STRING OPTIONS (description = 'Profil'),
+                  statut_appelant STRING OPTIONS (description = 'Statut'),
+                  branche_professionnelle STRING OPTIONS (description = 'Branche'),
+                  gravite_appel STRING OPTIONS (description = 'Gravité'),
+                  nom_specialiste_conseille STRING OPTIONS (description = 'Nom du spécialiste'),
+                  addiction_oui_non_quel_produit STRING OPTIONS (description = 'Addiction'),
+                  metier STRING OPTIONS (description = 'Métier')
+              )
+              OPTIONS (
+                  format = 'CSV',
+                  uris = ['gs://{{kv('GCP_BUCKET_NAME_SPS')}}/added_data.csv'],
+                  skip_leading_rows = 1,
+                  ignore_unknown_values = TRUE
+              );
+
+          - id: added_table_brute_tmp
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+              CREATE OR REPLACE TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_brute_sps_tmp`
+              AS
+              SELECT
+                FROM_BASE64(call_id) AS call_id,
+                FROM_BASE64(content_id) AS content_id,
+                PARSE_DATETIME(
+                  '%d/%m/%Y %H:%M',
+                  FORMAT_DATETIME('%d/%m/%Y %H:%M', PARSE_DATETIME('%Y-%m-%dT%H:%M:%SZ', debut))
+                ) AS debut,
+                PARSE_DATETIME(
+                  '%d/%m/%Y %H:%M',
+                  FORMAT_DATETIME('%d/%m/%Y %H:%M', PARSE_DATETIME('%Y-%m-%dT%H:%M:%SZ', fin))
+                ) AS fin,
+                PARSE_TIME('%H:%M:%S', duree) AS duree,
+                SAFE_CAST(SAFE_CAST(NULLIF((CASE WHEN (age='' or (SAFE_CAST(age AS FLOAT64)) <= 4) THEN '' ELSE age END), '') AS FLOAT64) AS INT64)  AS age,
+                SAFE_CAST(SAFE_CAST(NULLIF((CASE WHEN (avis='') THEN '' ELSE avis END), '') AS FLOAT64) AS INT64) AS avis,
+                * EXCEPT(call_id, content_id, debut, fin, duree, age, avis)
+
+              FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_brute_sps_ext`
+              ORDER BY debut, fin;
+
+
+          - id: sps_merge_added
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+              MERGE INTO `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_brute_sps` T
+              USING `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_brute_sps_tmp` S
+              ON T.call_id = S.call_id
+
+              WHEN NOT MATCHED THEN
+                INSERT (
+                  call_id,
+                  content_id,
+                  type,
+                  entreprise,
+                  debut,
+                  fin,
+                  motif,
+                  duree,
+                  avis,
+                  departement,
+                  age,
+                  sexe,
+                  orientation_conseillee,
+                  code_anact,
+                  profil_appelant,
+                  statut_appelant,
+                  branche_professionnelle,
+                  gravite_appel,
+                  nom_specialiste_conseille,
+                  addiction_oui_non_quel_produit,
+                  metier
+                )
+                VALUES (
+                  S.call_id,
+                  S.content_id,
+                  S.type,
+                  S.entreprise,
+                  S.debut,
+                  S.fin,
+                  S.motif,
+                  S.duree,
+                  S.avis,
+                  S.departement,
+                  S.age,
+                  S.sexe,
+                  S.orientation_conseillee,
+                  S.code_anact,
+                  S.profil_appelant,
+                  S.statut_appelant,
+                  S.branche_professionnelle,
+                  S.gravite_appel,
+                  S.nom_specialiste_conseille,
+                  S.addiction_oui_non_quel_produit,
+                  S.metier
+                );
+
+
+              INSERT INTO `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.sps_brute`
+              SELECT * FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_brute_sps`;
+
+          - id: get_added_to_process
+            type: io.kestra.plugin.gcp.bigquery.Query
+            fetchType: STORE
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+              SELECT
+                type,
+                entreprise,
+                FORMAT_DATETIME('%d/%m/%Y %H:%M', PARSE_DATETIME('%Y-%m-%dT%H:%M:%SZ', debut)) as debut,
+                FORMAT_DATETIME('%d/%m/%Y %H:%M', PARSE_DATETIME('%Y-%m-%dT%H:%M:%SZ', fin)) as fin,
+                duree,
+                motif,
+                avis,
+                departement,
+                age,
+                sexe,
+                orientation_conseillee,
+                code_anact,
+                profil_appelant,
+                statut_appelant,
+                branche_professionnelle,
+                gravite_appel,
+                nom_specialiste_conseille,
+                addiction_oui_non_quel_produit,
+                metier
+              FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_brute_sps_ext`
+
+          - id: to_csv_data_to_processs
+            type: io.kestra.plugin.serdes.csv.IonToCsv
+            from: "{{ outputs.get_added_to_process.uri }}"
+            header: true
+            quoteMode: NON_NUMERIC
+
+
+
+          - id: collect_stats
+            type: io.kestra.plugin.scripts.python.Commands
+
+            inputFiles:
+              data.csv: '{{ outputs.to_csv_data_to_processs["uri"] }}'
+
+            outputFiles:
+              - "*.xlsx"
+
+            warningOnStdErr: false
+            namespaceFiles:
+              enabled: true
+            taskRunner:
+              type: io.kestra.plugin.core.runner.Process
+            beforeCommands:
+              - pip install pandas kestra openpyxl
+            commands:
+              - python correction_csv.py data.csv
+
+          - id: harmonisation_cols
+            type: io.kestra.plugin.scripts.python.Commands
+
+            inputFiles:
+              firstransform.xlsx: '{{ outputs.collect_stats.outputFiles["benco.xlsx"] }}'
+
+            outputFiles:
+              - "*.xlsx"
+
+            warningOnStdErr: false
+            namespaceFiles:
+              enabled: true
+            taskRunner:
+              type: io.kestra.plugin.core.runner.Process
+
+            env:
+              ALBERT_KEY_KARIM: "{{ envs.albert_key_karim }}"
+            beforeCommands:
+              - pip install pandas requests python-dotenv
+            commands:
+              - python harmonisation.py firstransform.xlsx
+
+          - id: branch
+            type: io.kestra.plugin.scripts.python.Commands
+
+            inputFiles:
+              firstransform.xlsx: '{{ outputs.harmonisation_cols.outputFiles["firstransform_etape1.xlsx"] }}'
+
+            outputFiles:
+              - "*.xlsx"
+
+            warningOnStdErr: false
+            namespaceFiles:
+              enabled: true
+            taskRunner:
+              type: io.kestra.plugin.core.runner.Process
+
+            env:
+              ALBERT_KEY_KARIM: "{{ envs.albert_key_karim }}"
+            beforeCommands:
+              - pip install pandas requests python-dotenv
+            commands:
+              - python branch.py firstransform.xlsx
+
+          - id: profil
+            type: io.kestra.plugin.scripts.python.Commands
+
+            inputFiles:
+              firstransform.xlsx: '{{ outputs.branch.outputFiles["firstransform_etape2.xlsx"] }}'
+
+            outputFiles:
+              - "*.xlsx"
+
+            warningOnStdErr: false
+            namespaceFiles:
+              enabled: true
+            taskRunner:
+              type: io.kestra.plugin.core.runner.Process
+
+            env:
+              ALBERT_KEY_KARIM: "{{ envs.albert_key_karim }}"
+            beforeCommands:
+              - pip install pandas requests python-dotenv
+            commands:
+              - python profil.py firstransform.xlsx
+
+
+          - id: last_correction
+            type: io.kestra.plugin.scripts.python.Commands
+
+            inputFiles:
+              data.xlsx: '{{ outputs.profil.outputFiles["firstransform_transforme.xlsx"] }}'
+
+            outputFiles:
+              - "*.csv"
+
+            warningOnStdErr: false
+            namespaceFiles:
+              enabled: true
+            taskRunner:
+              type: io.kestra.plugin.core.runner.Process
+
+            env:
+              ALBERT_KEY_KARIM: "{{ envs.albert_key_karim }}"
+            beforeCommands:
+              - pip install pandas requests python-dotenv
+            commands:
+              - python after_tuto.py data.xlsx
+
+
+          - id: upload_to_gcs_added_processed
+            type: io.kestra.plugin.gcp.gcs.Upload
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            from: '{{ outputs.last_correction.outputFiles["final_data.csv"] }}'
+            to: "gs://{{kv('GCP_BUCKET_NAME_SPS')}}/added_processed_data.csv"
+
+
+
+          - id: create_table_added_sps_processed
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+              CREATE OR REPLACE TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_sps_processed`
+
+              (
+                  dimanche INT64 OPTIONS (description = 'Dimanche'),
+                  heure TIME OPTIONS (description = 'Heure'),
+                  date DATE OPTIONS (description = 'Date'),
+                  fin DATETIME OPTIONS (description = 'Fin'),
+                  duree TIME OPTIONS (description = 'Durée'),
+                  motif STRING OPTIONS (description = 'Motif'),
+                  avis INT64 OPTIONS (description = 'Avis'),
+                  code_anact STRING OPTIONS (description = 'Code ANACT'),
+                  age INT64 OPTIONS (description = 'Âge'),
+                  metier STRING OPTIONS (description = 'Métier'),
+                  aphp STRING OPTIONS (description = 'APHP'),
+                  branche_pro STRING OPTIONS (description = 'Branche professionnelle'),
+                  profil_appelant STRING OPTIONS (description = 'Profil appelant'),
+                  l_ou_s STRING OPTIONS (description = 'Statut Code'),
+                  departement STRING OPTIONS (description = 'Département'),
+                  region STRING OPTIONS (description = 'Région'),
+                  gravite_appel STRING OPTIONS (description = 'Gravité de l appel (0 à 5)'),
+                  sexe STRING OPTIONS (description = 'Sexe'),
+                  orientation_conseillee STRING OPTIONS (description = 'Orientation conseillée'),
+                  nom_specialiste_conseille_1 STRING OPTIONS (description = 'Nom du spécialiste conseillé'),
+                  addiction_produit STRING OPTIONS (description = 'Addiction et produit'),
+                  annees INT64 OPTIONS (description = 'Années'),
+                  jour_nuit STRING OPTIONS (description = 'Jour / Nuit'),
+                  date_1 DATE OPTIONS (description = 'Date complémentaire'),
+                  mois STRING OPTIONS (description = 'Mois'),
+                  duree_minute INT64 OPTIONS (description = 'Durée en minute'),
+                  duree_seconde INT64 OPTIONS (description = 'Durée en seconde'),
+                  duree_par_tranche STRING OPTIONS (description = 'Durée par tranche'),
+                  categorie_motif STRING OPTIONS (description = 'Catégorie motif'),
+                  tranche_age STRING OPTIONS (description = 'Tranche d âge'),
+                  toutes_branches_pro_details STRING OPTIONS (description = 'Toutes branches professionnelles (détails)'),
+                  profil_professionnel_sante STRING OPTIONS (description = 'Profil professionnel de santé'),
+                  categorie_metier_1 STRING OPTIONS (description = 'Catégorie métier 1'),
+                  categorie_metier STRING OPTIONS (description = 'Catégorie métier'),
+                  gravite INT64 OPTIONS (description = 'Gravité'),
+                  id STRING OPTIONS (description = 'ID'),
+                  categorie_motif_1 STRING OPTIONS (description = 'Catégorie motif 1')
+              )
+              ;
+
+
+
+          - id: create_table_added_sps_processed_ext
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+              CREATE OR REPLACE EXTERNAL TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_sps_processed_ext`
+              (
+                  dimanche STRING OPTIONS (description = 'Dimanche'),
+                  heure STRING OPTIONS (description = 'Heure'),
+                  date DATE OPTIONS (description = 'Date'),
+                  fin STRING OPTIONS (description = 'Fin'),
+                  duree TIME OPTIONS (description = 'Durée'),
+                  motif STRING OPTIONS (description = 'Motif'),
+                  avis STRING OPTIONS (description = 'Avis'),
+                  code_anact STRING OPTIONS (description = 'Code ANACT'),
+                  age STRING OPTIONS (description = 'Âge'),
+                  metier STRING OPTIONS (description = 'Métier'),
+                  aphp STRING OPTIONS (description = 'APHP'),
+                  branche_pro STRING OPTIONS (description = 'Branche professionnelle'),
+                  profil_appelant STRING OPTIONS (description = 'Profil appelant'),
+                  l_ou_s STRING OPTIONS (description = 'Statut Code'),
+                  departement STRING OPTIONS (description = 'Département'),
+                  region STRING OPTIONS (description = 'Région'),
+                  gravite_appel STRING OPTIONS (description = 'Gravité de l appel (0 à 5)'),
+                  sexe STRING OPTIONS (description = 'Sexe'),
+                  orientation_conseillee STRING OPTIONS (description = 'Orientation conseillée'),
+                  nom_specialiste_conseille_1 STRING OPTIONS (description = 'Nom du spécialiste conseillé'),
+                  addiction_produit STRING OPTIONS (description = 'Addiction et produit'),
+                  annees INT64 OPTIONS (description = 'Années'),
+                  jour_nuit STRING OPTIONS (description = 'Jour / Nuit'),
+                  date_1 DATE OPTIONS (description = 'Date complémentaire'),
+                  mois STRING OPTIONS (description = 'Mois'),
+                  duree_minute INT64 OPTIONS (description = 'Durée en minute'),
+                  duree_seconde INT64 OPTIONS (description = 'Durée en seconde'),
+                  duree_par_tranche STRING OPTIONS (description = 'Durée par tranche'),
+                  categorie_motif STRING OPTIONS (description = 'Catégorie motif'),
+                  tranche_age STRING OPTIONS (description = 'Tranche d âge'),
+                  toutes_branches_pro_details STRING OPTIONS (description = 'Toutes branches professionnelles (détails)'),
+                  profil_professionnel_sante STRING OPTIONS (description = 'Profil professionnel de santé'),
+                  categorie_metier_1 STRING OPTIONS (description = 'Catégorie métier 1'),
+                  categorie_metier STRING OPTIONS (description = 'Catégorie métier'),
+                  gravite STRING OPTIONS (description = 'Gravité'),
+                  id STRING OPTIONS (description = 'ID'),
+                  categorie_motif_1 STRING OPTIONS (description = 'Catégorie motif 1')
+              )
+              OPTIONS (
+                  format = 'CSV',
+                  uris = ["gs://{{kv('GCP_BUCKET_NAME_SPS')}}/added_processed_data.csv"],
+                  skip_leading_rows = 1,
+                  ignore_unknown_values = TRUE
+              );
+
+
+          - id: final_added_process_table_sps
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+              CREATE OR REPLACE TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_sps_processed_tmp`
+              AS
+              SELECT
+                SAFE_CAST(dimanche AS INT64) AS dimanche,
+                PARSE_TIME('%H:%M:%S', heure) AS heure,
+                PARSE_DATETIME('%d/%m/%Y %H:%M', fin) AS fin,
+                SAFE_CAST(SAFE_CAST(NULLIF((CASE WHEN (gravite='') THEN '' ELSE gravite END), '') AS FLOAT64) AS INT64) AS gravite,
+                SAFE_CAST(SAFE_CAST(NULLIF((CASE WHEN (avis='') THEN '' ELSE avis END), '') AS FLOAT64) AS INT64) AS avis,
+                SAFE_CAST(SAFE_CAST(NULLIF((CASE WHEN (age='' or (SAFE_CAST(age AS FLOAT64)) <= 4) or (SAFE_CAST(age AS FLOAT64) >= 105) THEN '' ELSE age END), '') AS FLOAT64) AS INT64)  AS age,
+                * EXCEPT(dimanche, heure, fin, gravite, avis, age)
+
+              FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_sps_processed_ext`;
+
+
+              ALTER TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_sps_processed`
+              ADD COLUMN call_id BYTES;
+
+
+              CREATE OR REPLACE TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_sps_processed_tmp_bis`
+                AS
+                WITH t AS (
+                SELECT CONCAT(REPLACE(CAST(FORMAT_DATE("%d/%m/%Y",CAST(date_1 AS DATE)) AS STRING),"-","/"), " ",CAST( FORMAT_TIME('%H:%M', heure) AS STRING)) as debut,
+                (REPLACE(CAST(FORMAT_DATETIME("%d/%m/%Y %H:%M",fin) AS STRING),"-","/")) as fin_1,
+                CAST(duree AS STRING) as duree_1,
+                *
+                  FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_sps_processed_tmp`
+                )
+                (SELECT MD5(CONCAT(
+                          COALESCE(debut, ''), '|',
+                          COALESCE(fin_1, ''), '|',
+                          COALESCE(duree_1, '')
+                        )) AS call_id, *EXCEPT(debut, fin_1, duree_1)
+                FROM t);
+
+
+              INSERT INTO `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_sps_processed` (
+                call_id,
+                dimanche,
+                heure,
+                date,
+                fin,
+                duree,
+                motif,
+                avis,
+                code_anact,
+                age,
+                metier,
+                aphp,
+                branche_pro,
+                profil_appelant,
+                l_ou_s,
+                departement,
+                region,
+                gravite_appel,
+                sexe,
+                orientation_conseillee,
+                nom_specialiste_conseille_1,
+                addiction_produit,
+                annees,
+                jour_nuit,
+                date_1,
+                mois,
+                duree_minute,
+                duree_seconde,
+                duree_par_tranche,
+                categorie_motif,
+                tranche_age,
+                toutes_branches_pro_details,
+                profil_professionnel_sante,
+                categorie_metier_1,
+                categorie_metier,
+                gravite,
+                id,
+                categorie_motif_1
+              )
+              SELECT
+                call_id,
+                dimanche,
+                heure,
+                date,
+                fin,
+                duree,
+                motif,
+                avis,
+                code_anact,
+                age,
+                metier,
+                aphp,
+                branche_pro,
+                profil_appelant,
+                l_ou_s,
+                departement,
+                region,
+                gravite_appel,
+                sexe,
+                orientation_conseillee,
+                nom_specialiste_conseille_1,
+                addiction_produit,
+                annees,
+                jour_nuit,
+                date_1,
+                mois,
+                duree_minute,
+                duree_seconde,
+                duree_par_tranche,
+                categorie_motif,
+                tranche_age,
+                toutes_branches_pro_details,
+                profil_professionnel_sante,
+                categorie_metier_1,
+                categorie_metier,
+                gravite,
+                id,
+                categorie_motif_1
+              FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_sps_processed_tmp_bis`;
+
+
+              INSERT INTO `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.sps_processed` (
+                call_id,
+                dimanche,
+                heure,
+                date,
+                fin,
+                duree,
+                motif,
+                avis,
+                code_anact,
+                age,
+                metier,
+                aphp,
+                branche_pro,
+                profil_appelant,
+                l_ou_s,
+                departement,
+                region,
+                gravite_appel,
+                sexe,
+                orientation_conseillee,
+                nom_specialiste_conseille_1,
+                addiction_produit,
+                annees,
+                jour_nuit,
+                date_1,
+                mois,
+                duree_minute,
+                duree_seconde,
+                duree_par_tranche,
+                categorie_motif,
+                tranche_age,
+                toutes_branches_pro_details,
+                profil_professionnel_sante,
+                categorie_metier_1,
+                categorie_metier,
+                gravite,
+                id,
+                categorie_motif_1
+              )
+              SELECT
+                call_id,
+                dimanche,
+                heure,
+                date,
+                fin,
+                duree,
+                motif,
+                avis,
+                code_anact,
+                age,
+                metier,
+                aphp,
+                branche_pro,
+                profil_appelant,
+                l_ou_s,
+                departement,
+                region,
+                gravite_appel,
+                sexe,
+                orientation_conseillee,
+                nom_specialiste_conseille_1,
+                addiction_produit,
+                annees,
+                jour_nuit,
+                date_1,
+                mois,
+                duree_minute,
+                duree_seconde,
+                duree_par_tranche,
+                categorie_motif,
+                tranche_age,
+                toutes_branches_pro_details,
+                profil_professionnel_sante,
+                categorie_metier_1,
+                categorie_metier,
+                gravite,
+                id,
+                categorie_motif_1
+              FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.added_sps_processed`;
+
+
+
+
+      - id: if_delete
+        type: io.kestra.plugin.core.flow.If
+        condition: "{{ outputs.find_deleted_data.size > 0}}"
+        then:
+
+          - id: to_csv_datasup
+            type: io.kestra.plugin.serdes.csv.IonToCsv
+            from: "{{ outputs.find_deleted_data.uri }}"
+            header: true
+            quoteMode: NON_NUMERIC
+
+          - id: upload_to_gcs_del
+            type: io.kestra.plugin.gcp.gcs.Upload
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            from: "{{ outputs.to_csv_datasup.uri }}"
+            to: "gs://{{kv('GCP_BUCKET_NAME_SPS')}}/deleted_data.csv"
+            
+          - id: create_deleted_table
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+              CREATE OR REPLACE TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.deleted_brute_sps`
+              (
+                  call_id BYTES OPTIONS (description = 'Call ID'),
+                  content_id BYTES OPTIONS (description = 'Content ID'),
+                  type STRING OPTIONS (description = 'Call type'),
+                  entreprise STRING OPTIONS (description = 'Entreprise'),
+                  debut DATETIME OPTIONS (description = 'Debut'),
+                  fin DATETIME OPTIONS (description = 'Fin'),
+                  motif STRING OPTIONS (description = 'Motif'),
+                  duree TIME OPTIONS (description = 'Call time'),
+                  avis INT64 OPTIONS (description = 'Notes'),
+                  departement STRING OPTIONS (description = 'Department'),
+                  age INT64 OPTIONS (description = 'Age'),
+                  sexe STRING OPTIONS (description = 'Gender'),
+                  orientation_conseillee STRING OPTIONS (description = 'Orientation conseillée'),
+                  code_anact STRING OPTIONS (description = 'ANACT Code'),
+                  profil_appelant STRING OPTIONS (description = 'Profil'),
+                  statut_appelant STRING OPTIONS (description = 'Statut'),
+                  branche_professionnelle STRING OPTIONS (description = 'Branche'),
+                  gravite_appel STRING OPTIONS (description = 'Gravité'),
+                  nom_specialiste_conseille STRING OPTIONS (description = 'Nom du spécialiste'),
+                  addiction_oui_non_quel_produit STRING OPTIONS (description = 'Addiction'),
+                  metier STRING OPTIONS (description = 'Métier')
+              );
+
+
+          - id: create_deleted_table_ext
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+              CREATE OR REPLACE EXTERNAL TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.deleted_brute_sps_ext`
+              (
+                  call_id STRING OPTIONS (description = 'ID CALL'),
+                  content_id STRING OPTIONS (description = 'ID content'),
+                  type STRING OPTIONS (description = 'Call type'),
+                  entreprise STRING OPTIONS (description = 'Entreprise'),
+                  debut STRING OPTIONS (description = 'Debut'),
+                  fin STRING OPTIONS (description = 'Fin'),
+                  motif STRING OPTIONS (description = 'Motif'),
+                  duree STRING OPTIONS (description = 'Call time'),
+                  avis STRING OPTIONS (description = 'Notes'),
+                  departement STRING OPTIONS (description = 'Department'),
+                  age STRING OPTIONS (description = 'Age'),
+                  sexe STRING OPTIONS (description = 'Gender'),
+                  orientation_conseillee STRING OPTIONS (description = 'Orientation conseillée'),
+                  code_anact STRING OPTIONS (description = 'ANACT Code'),
+                  profil_appelant STRING OPTIONS (description = 'Profil'),
+                  statut_appelant STRING OPTIONS (description = 'Statut'),
+                  branche_professionnelle STRING OPTIONS (description = 'Branche'),
+                  gravite_appel STRING OPTIONS (description = 'Gravité'),
+                  nom_specialiste_conseille STRING OPTIONS (description = 'Nom du spécialiste'),
+                  addiction_oui_non_quel_produit STRING OPTIONS (description = 'Addiction'),
+                  metier STRING OPTIONS (description = 'Métier')
+              )
+              OPTIONS (
+                  format = 'CSV',
+                  uris = ['gs://{{kv('GCP_BUCKET_NAME_SPS')}}/deleted_data.csv'],
+                  skip_leading_rows = 1,
+                  ignore_unknown_values = TRUE
+              );
+
+
+          - id: deleted_table_brute_tmp
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+              CREATE OR REPLACE TABLE `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.deleted_brute_sps_tmp`
+              AS
+              SELECT
+                FROM_BASE64(call_id) AS call_id,
+                FROM_BASE64(content_id) AS content_id,
+                PARSE_DATETIME(
+                  '%d/%m/%Y %H:%M',
+                  FORMAT_DATETIME('%d/%m/%Y %H:%M', PARSE_DATETIME('%Y-%m-%dT%H:%M:%SZ', debut))
+                ) AS debut,
+                PARSE_DATETIME(
+                  '%d/%m/%Y %H:%M',
+                  FORMAT_DATETIME('%d/%m/%Y %H:%M', PARSE_DATETIME('%Y-%m-%dT%H:%M:%SZ', fin))
+                ) AS fin,
+                PARSE_TIME('%H:%M:%S', duree) AS duree,
+                SAFE_CAST(SAFE_CAST(NULLIF((CASE WHEN (age='' or (SAFE_CAST(age AS FLOAT64)) <= 4) THEN '' ELSE age END), '') AS FLOAT64) AS INT64)  AS age,
+                SAFE_CAST(SAFE_CAST(NULLIF((CASE WHEN (avis='') THEN '' ELSE avis END), '') AS FLOAT64) AS INT64) AS avis,
+                * EXCEPT(call_id, content_id, debut, fin, duree, age, avis)
+
+              FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.deleted_brute_sps_ext`
+              ORDER BY debut, fin;
+
+
+
+          - id: sps_merge_deleted_data
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+              MERGE INTO `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.deleted_brute_sps` T
+              USING `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.deleted_brute_sps_tmp` S
+              ON T.call_id = S.call_id
+
+              WHEN NOT MATCHED THEN
+                INSERT (
+                  call_id,
+                  content_id,
+                  type,
+                  entreprise,
+                  debut,
+                  fin,
+                  motif,
+                  duree,
+                  avis,
+                  departement,
+                  age,
+                  sexe,
+                  orientation_conseillee,
+                  code_anact,
+                  profil_appelant,
+                  statut_appelant,
+                  branche_professionnelle,
+                  gravite_appel,
+                  nom_specialiste_conseille,
+                  addiction_oui_non_quel_produit,
+                  metier
+                )
+                VALUES (
+                  S.call_id,
+                  S.content_id,
+                  S.type,
+                  S.entreprise,
+                  S.debut,
+                  S.fin,
+                  S.motif,
+                  S.duree,
+                  S.avis,
+                  S.departement,
+                  S.age,
+                  S.sexe,
+                  S.orientation_conseillee,
+                  S.code_anact,
+                  S.profil_appelant,
+                  S.statut_appelant,
+                  S.branche_professionnelle,
+                  S.gravite_appel,
+                  S.nom_specialiste_conseille,
+                  S.addiction_oui_non_quel_produit,
+                  S.metier
+                );
+
+
+          - id: deleting_data
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+
+              DELETE FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.sps_brute`
+              WHERE (
+              `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.sps_brute`.call_id IN (
+                          SELECT call_id FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.deleted_brute_sps`
+                          )
+              );
+
+          - id: deleting_data_processed
+            type: io.kestra.plugin.gcp.bigquery.Query
+            serviceAccount: "{{secret('GCP_SERVICE_ACCOUNT_JSON')}}"
+            projectId: "{{kv('GCP_PROJECT_ID')}}"
+            location: "{{kv('GCP_LOCATION')}}"
+            sql: |
+
+              DELETE FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.sps_processed`
+              WHERE (
+              `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.sps_processed`.call_id IN (
+                          SELECT call_id FROM `{{kv('GCP_PROJECT_ID')}}.{{kv('GCP_DATASET_SPS')}}.deleted_brute_sps`
+                          )
+              );
+
+
+          - id: log_delete
+            type: io.kestra.plugin.core.log.Log
+            level: INFO
+            message: "Nombre de rows supprimés : ({{ outputs.find_deleted_data.size}}) "
+
+triggers:
+  - id: watch_sheet
+    type: io.kestra.plugin.googleworkspace.sheets.SheetModifiedTrigger
+    interval: PT3M
+    spreadsheetId: "{{ kv('SPS_SPREADSHEET_ID') }}"
+    serviceAccount: "{{ secret('GCP_SERVICE_ACCOUNT_JSON') }}"
+    includeDetails: true
+    sheetName: "ete_26"
